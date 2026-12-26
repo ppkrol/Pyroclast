@@ -26,7 +26,7 @@ pub fn effort(body: &J) -> Result<&'static str, String> {
     let set = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).or_else(|| kw("reasoning_effort")).and_then(|e| e.str());
     if kw("enable_thinking").or(body.get("enable_thinking")) == Some(&J::Bool(false)) { return Ok("off"); }
     // off | low | high | xhigh are the model's own levels; the others are OpenAI's names
-    Ok(match set.unwrap_or("high") { "none" | "off" => "off", "minimal" | "low" => "low", "medium" | "high" => "high", "xhigh" | "max" => "xhigh", e => return Err(format!("reasoning_effort '{e}' is unknown: use off, low, high or xhigh")) })
+    Ok(match set.unwrap_or("xhigh") { "none" | "off" => "off", "minimal" | "low" => "low", "medium" | "high" => "high", "xhigh" | "max" => "xhigh", e => return Err(format!("reasoning_effort '{e}' is unknown: use off, low, high or xhigh")) })
 }
 
 impl Out<'_> {

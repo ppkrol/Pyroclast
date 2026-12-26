@@ -1010,11 +1010,11 @@ mod tests {
         let with = |b: &str, f, thinks, drawn| { let s = sampling(&J::parse(b).unwrap(), f, thinks, drawn).unwrap(); (s.temp, s.top_p, s.min_p, s.top_k) };
         let ask = |b: &str, f, thinks| with(b, f, thinks, Default::default());
         // --temp and --top-p take the place of a model's own values, not of what a request says
-        let mine = super::Drawn { temp: Some(1.0), top_p: Some(1.0) };
+        let mine = super::Drawn { temp: Some(0.75), top_p: Some(0.875) };
         let (own, given) = (with("{}", Family::Tekken, true, mine), with(r#"{"temperature":0.25,"top_p":0.5}"#, Family::Tekken, true, mine));
-        assert_eq!((own.0, own.1, given.0, given.1), (1.0, 1.0, 0.25, 0.5));
+        assert_eq!((own.0, own.1, given.0, given.1), (0.75, 0.875, 0.25, 0.5));
         assert_eq!((own.2, own.3), { let a = ask("{}", Family::Tekken, true); (a.2, a.3) });
-        for (f, thinks, want) in [(Family::Tekken, true, (0.7, 0.95, 0.005, 0)), (Family::Qwen, true, (1.0, 0.95, 0.0, 20)), (Family::Qwen, false, (0.7, 0.8, 0.0, 20)), (Family::Muse, true, (1.0, 0.95, 0.0, 64)), (Family::DeepSeek, true, (1.0, 1.0, 0.0, 0)), (Family::Gemma, true, (1.0, 0.95, 0.0, 64))] {
+        for (f, thinks, want) in [(Family::Tekken, true, (1.0, 1.0, 0.005, 0)), (Family::Qwen, true, (1.0, 0.95, 0.0, 20)), (Family::Qwen, false, (0.7, 0.8, 0.0, 20)), (Family::Muse, true, (1.0, 0.95, 0.0, 64)), (Family::DeepSeek, true, (1.0, 1.0, 0.0, 0)), (Family::Gemma, true, (1.0, 0.95, 0.0, 64))] {
             assert_eq!(ask("{}", f, thinks), want);
             assert_eq!(ask(r#"{"temperature": null, "top_p": null}"#, f, thinks), want);
             assert_eq!(ask(r#"{"temperature": 0.25, "top_p": 0.5, "min_p": 0.125, "top_k": 7}"#, f, thinks), (0.25, 0.5, 0.125, 7));

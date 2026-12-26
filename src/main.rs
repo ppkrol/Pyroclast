@@ -455,7 +455,7 @@ fn chat(a: &Args) -> Result<(), String> {
         q.ids
     } else if tk.family == tok::Family::Qwen {
         let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::Qwen, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
-        let (ids, at) = if tk.next { let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or("xhigh"), &text, pic.clone())?; (q.ids, q.pictures.first().map_or(0, |p| p.0)) } else { prompt::qwen_chat(&tk, a.str("system"), a.str("effort").unwrap_or("high"), &text, pic.as_deref())? };
+        let (ids, at) = if tk.next { let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or("xhigh"), &text, pic.clone())?; (q.ids, q.pictures.first().map_or(0, |p| p.0)) } else { prompt::qwen_chat(&tk, a.str("system"), a.str("effort").unwrap_or("xhigh"), &text, pic.as_deref())? };
         if let Some(p) = pic {
             let all = vec![(at, p)];
             e.open_eyes(eyes_file(a).as_deref(), &all)?;
@@ -465,7 +465,7 @@ fn chat(a: &Args) -> Result<(), String> {
     } else {
         let mut ids = vec![tok::BOS];
         if let Some(s) = a.str("system") { ids.push(tok::SYS); ids.extend(tk.encode(s)); ids.push(tok::SYS_END); }
-        let eff = a.str("effort").unwrap_or("low");
+        let eff = a.str("effort").unwrap_or("high");
         if eff != "none" { ids.push(tok::SETTINGS); ids.extend(tk.encode(&format!("{{\"reasoning_effort\": \"{eff}\"}}"))); ids.push(tok::SETTINGS_END); }
         ids.push(tok::INST);
         if let Some(f) = a.str("picture") {

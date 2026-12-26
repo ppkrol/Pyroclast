@@ -108,7 +108,7 @@ pub fn role(m: &J) -> &str {
 /// `general.sampling` of the files that have it, except for NemoChonk. `thinks`: Qwen's models want other values if they answer at once.
 pub fn advised(family: tok::Family, thinks: bool) -> (f64, f64, f64, f64) {
     match family {
-        tok::Family::Tekken => (0.7, 0.95, 0.005, 0.0), // Mistral says 1.0 and 1.0, but then fewer guesses are right, and it writes 8% slower (#154)
+        tok::Family::Tekken => (1.0, 1.0, 0.005, 0.0), // as Mistral says; with 0.7 and 0.95 more guesses are right, and it writes 8% faster (#154)
         tok::Family::Qwen if thinks => (1.0, 0.95, 0.0, 20.0),
         tok::Family::Qwen => (0.7, 0.8, 0.0, 20.0),
         tok::Family::Muse | tok::Family::Gemma => (1.0, 0.95, 0.0, 64.0),
@@ -140,7 +140,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
     let mut o = Out { tk, ids: vec![], buf: String::new(), look, pictures: vec![] };
     // none | low | high | max are the model's own levels; the others are OpenAI's names
-    let effort = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).and_then(|e| e.str()).unwrap_or("low");
+    let effort = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).and_then(|e| e.str()).unwrap_or("high");
     let effort = match effort { "none" | "off" => "none", "minimal" | "low" => "low", "medium" | "high" => "high", "xhigh" | "max" => "max", e => return Err(format!("reasoning_effort '{e}' is unknown: use none, low, high or max")) };
     let choice = body.get("tool_choice");
     let no_tools = choice.and_then(|c| c.str()) == Some("none");
