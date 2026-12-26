@@ -401,18 +401,18 @@ Clients reading the stream line by line should ignore lines starting with `:`. T
 Muse Glimmer also takes `medium` and `xhigh` as `reasoning_effort`; without it, it thinks at `xhigh`, as its own template does.
 
 <a id="how-words-are-chosen"></a>
-**How words are chosen** if your program does not say it. These are the values from the model cards, except for NemoChonk. What your program sends always counts instead, each value by itself. To change temperature and top-p for programs that send none, use the Settings page or `--temp` and `--top-p`.
+**How words are chosen** if your program does not say it. These are the values from the model cards. What your program sends always counts instead, each value by itself. To change temperature and top-p for programs that send none, use the Settings page or `--temp` and `--top-p`.
 
 | Model | `temperature` | `top_p` | `min_p` | `top_k` |
 | --- | ---: | ---: | ---: | ---: |
-| [NemoChonk Nano 95B](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 0.7 | 0.95 | 0.005 | off |
+| [NemoChonk Nano 95B](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) | 1.0 | 1.0 | 0.005 | off |
 | [Qwen4 35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) and [Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) | 1.0 | 0.95 | off | 20 |
 | The same without thinking (before 0.6.7 as with thinking) | 0.7 | 0.8 | off | 20 |
 | [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 1.0 | 0.95 | off | 64 |
 | [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) | 1.0 | 1.0 | off | off |
 | [Gemma 4](https://huggingface.co/google/gemma-4-31B-it) | 1.0 | 0.95 | off | 64 |
 
-**NemoChonk:** Mistral recommends `temperature` 1.0 and `top_p` 1.0. Answers get more varied that way, but the next words are harder to guess: here it wrote about 187 instead of 203 tok/s. To use these values, choose them on the Settings page, or send them with the request.
+**NemoChonk:** with `temperature` 0.7 and `top_p` 0.95 the next words are easier to guess, and it writes faster: about 203 instead of 187 tok/s on the PC of the main version. To use these values, choose them on the Settings page, or send them with the request.
 
 For Qwen without thinking the makers also name a `presence_penalty` of 1.5 against endless repetition. Pyroclast does not set it by itself, because they warn that it can mix languages and make answers slightly worse.
 
