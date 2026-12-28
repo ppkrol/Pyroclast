@@ -13,3 +13,7 @@ downloads.json
 expert-use/
 page-lock.txt
 .env
+# start scripts of one PC (open-pyroclast.bat belongs to the project)
+/start-*.bat
+/vibe-*.bat
+/vibe-*.ps1
