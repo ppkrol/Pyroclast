@@ -398,7 +398,7 @@ Clients reading the stream line by line should ignore lines starting with `:`. T
 | `repeat_penalty` with `repeat_last_n` | as in llama.cpp, over the last 64 tokens |
 | `repetition_penalty` | as in vLLM, over everything |
 
-Muse Glimmer also takes `medium` and `xhigh` as `reasoning_effort`; without it, it thinks at `xhigh`, as its own template does.
+Muse Glimmer also takes `medium` and `xhigh` as `reasoning_effort`; without it, it thinks at `xhigh`, as its own template does. NemoChonk thinks at `max` without it.
 
 <a id="how-words-are-chosen"></a>
 **How words are chosen** if your program does not say it. These are the values from the model cards. What your program sends always counts instead, each value by itself. To change temperature and top-p for programs that send none, use the Settings page or `--temp` and `--top-p`.

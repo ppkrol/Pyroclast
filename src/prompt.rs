@@ -140,7 +140,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
     let mut o = Out { tk, ids: vec![], buf: String::new(), look, pictures: vec![] };
     // none | low | high | max are the model's own levels; the others are OpenAI's names
-    let effort = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).and_then(|e| e.str()).unwrap_or("high");
+    let effort = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).and_then(|e| e.str()).unwrap_or("max");
     let effort = match effort { "none" | "off" => "none", "minimal" | "low" => "low", "medium" | "high" => "high", "xhigh" | "max" => "max", e => return Err(format!("reasoning_effort '{e}' is unknown: use none, low, high or max")) };
     let choice = body.get("tool_choice");
     let no_tools = choice.and_then(|c| c.str()) == Some("none");
