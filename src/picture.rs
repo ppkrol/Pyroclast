@@ -278,6 +278,15 @@ pub fn base64(s: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub fn to_base64(b: &[u8]) -> String {
+    const L: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let v = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 { o.push(if i <= c.len() { L[(v >> (18 - 6 * i) & 63) as usize] as char } else { '=' }); }
+    }
+    o
+}
 /// The picture behind a data: URL (or bare base64).
 pub fn from_url(kind: Kind, url: &str) -> Result<Arc<Picture>, String> {
     if let Some(d) = url.strip_prefix("data:audio/").filter(|_| kind == Kind::MiniCpm) {
@@ -925,6 +934,7 @@ mod tests {
         assert!((4..28).all(|i| (r[i * 3] as i32 - (i as i32 * 8 + 2)).abs() <= 1), "{:?}", &r[..96]);
     }
     #[test] fn base64_text() {
+        for (b, t) in [(&b""[..], ""), (b"h", "aA=="), (b"he", "aGU="), (b"hello", "aGVsbG8="), (&[255, 254, 253], "//79")] { assert_eq!(super::to_base64(b), t); assert_eq!(base64(t).unwrap(), b); }
         assert_eq!(base64("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(base64("aGVs\nbG8h").unwrap(), b"hello!");
         assert!(base64("a*b").is_err());

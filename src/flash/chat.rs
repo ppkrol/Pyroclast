@@ -124,6 +124,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
         let at = o.ids.len();
         o.special(THINK);
         if effort.is_none() || start != Start::Text { o.text("\n\n"); o.special(THINK_END); o.text("\n\n"); } else { o.text("\n"); }
+        if tk.family == crate::tok::Family::MiniCpm && effort.is_none() && start == Start::Text && crate::minicpm::chat::speaks(body)?.is_some() { o.special(crate::tok::mini::SPEAK); }
         o.flush();
         begun = o.ids[at..].to_vec();
         if start != Start::Text { o.special(CALL); o.text(&begin(&start)); }

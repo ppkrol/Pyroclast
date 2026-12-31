@@ -61,6 +61,7 @@ pub mod mini {
     pub const IMAGE_ID_END: u32 = 248091;
     pub const SOUND: u32 = 248070;
     pub const SOUND_END: u32 = 248071;
+    pub const SPEAK: u32 = 248100; // what follows it says aloud
     pub const SPOKEN: u32 = 248101; // what it says aloud is over
 }
 pub mod muse {
@@ -190,7 +191,7 @@ impl Tokenizer {
                 for (id, want) in [(qwen::END_OF_TEXT, "<|endoftext|>"), (qwen::START, "<|im_start|>"), (qwen::END, "<|im_end|>"), (qwen::SEE, "<|vision_start|>"), (qwen::SEE_END, "<|vision_end|>"), (qwen::IMG, "<|image_pad|>"), (qwen::CALL, "<tool_call>"), (qwen::CALL_END, "</tool_call>"), (qwen::THINK, "<think>"), (qwen::THINK_END, "</think>")] {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this Qwen tokenizer is not supported")); }
                 }
-                if family == Family::MiniCpm { for (id, want) in [(mini::LINE, "\u{10a}"), (mini::IMAGE, "<image>"), (mini::IMAGE_END, "</image>"), (mini::SLICE, "<slice>"), (mini::SLICE_END, "</slice>"), (mini::IMAGE_ID, "<image_id>"), (mini::IMAGE_ID_END, "</image_id>"), (mini::SOUND, "<|audio_start|>"), (mini::SOUND_END, "<|audio_end|>"), (mini::SPOKEN, "<|tts_eos|>")] {
+                if family == Family::MiniCpm { for (id, want) in [(mini::LINE, "\u{10a}"), (mini::IMAGE, "<image>"), (mini::IMAGE_END, "</image>"), (mini::SLICE, "<slice>"), (mini::SLICE_END, "</slice>"), (mini::IMAGE_ID, "<image_id>"), (mini::IMAGE_ID_END, "</image_id>"), (mini::SOUND, "<|audio_start|>"), (mini::SOUND_END, "<|audio_end|>"), (mini::SPEAK, "<|tts_bos|>"), (mini::SPOKEN, "<|tts_eos|>")] {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want:?}: this MiniCPM tokenizer is not supported")); }
                 } }
                 (0..qwen::END_OF_TEXT, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL })

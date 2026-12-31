@@ -5,13 +5,14 @@ use std::sync::atomic::Ordering::Relaxed;
 
 /// Bump allocator over 64 MiB VRAM blocks.
 pub struct Vram { cur: Ptr, left: usize, pub total: usize, /// only counts: nothing is taken, and what `get` returns is no address
-    pub dry: bool }
+    pub dry: bool, blocks: Vec<Ptr> }
 impl Vram {
-    pub fn new() -> Vram { Vram { cur: 0, left: 0, total: 0, dry: false } }
+    pub fn new() -> Vram { Vram { cur: 0, left: 0, total: 0, dry: false, blocks: vec![] } }
     pub fn counting() -> Vram { Vram { dry: true, ..Vram::new() } }
     pub fn get(&mut self, n: usize) -> Ptr {
         let n = n.next_multiple_of(256);
-        let take = |n: usize| if self.dry { 1 << 20 } else { hip::malloc(n) };
+        let (dry, blocks) = (self.dry, &mut self.blocks);
+        let mut take = |n: usize| if dry { 1 << 20 } else { let p = hip::malloc(n); blocks.push(p); p };
         if n >= 8 << 20 { let p = take(n); self.total += n; return p; }
         if n > self.left { self.cur = take(64 << 20); self.left = 64 << 20; self.total += 64 << 20; }
         let p = self.cur;
@@ -19,6 +20,8 @@ impl Vram {
         self.left -= n;
         p
     }
+    /// Gives all of it back. Nothing on the card may still use it.
+    pub fn free(self) { for p in self.blocks { hip::free(p); } }
 }
 
 #[cfg(windows)]

@@ -97,6 +97,9 @@ pub trait Engine: Send {
     fn split_at(&mut self, pos: usize);
     /// The next prompt's last `n` tokens will be missing when the chat goes on: `prepare` keeps its checkpoint before them.
     fn passing(&mut self, _n: usize) {}
+    /// From now on the final hidden state of every token that is written lies in `ring` on the card, by position (see voice/talk.rs); 0: no more. The stream
+    /// on which it gets there, for whoever goes on from it. None: this model has no voice.
+    fn overhear(&mut self, _ring: crate::hip::Ptr) -> Option<crate::hip::Stream> { None }
     /// Values per token between the layers: what a picture reader has to put out.
     fn width(&self) -> usize;
     fn open_eyes(&mut self, file: Option<&Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String>;

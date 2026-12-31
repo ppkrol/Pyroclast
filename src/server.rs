@@ -70,6 +70,8 @@ pub struct Shared {
     memory: Mutex<prompt::Memory>,
     sees: AtomicBool, // there is a picture reader
     hears: AtomicBool, // and ears
+    speaks: AtomicBool, // and a voice
+    spoken: Mutex<VecDeque<(String, String)>>, // the last answers said aloud: OpenAI's clients only send their names back
     kind: AtomicUsize, // which of KINDS
     /// the model's name, with its quantization
     name: String,
@@ -85,7 +87,7 @@ pub struct Shared {
 }
 impl Shared {
     fn new(name: String, kind: usize, hosts: Vec<String>, https_host: Option<String>, ports: Vec<u16>, open: bool, drawn: Drawn) -> Shared {
-        Shared { drawn, ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), front: AtomicUsize::new(0), tokens: AtomicU64::new(0), read_tokens: AtomicU64::new(0), read_us: AtomicU64::new(0), wrote_tokens: AtomicU64::new(0), wrote_us: AtomicU64::new(0), cached: AtomicU64::new(0), just_read: AtomicU64::new(0), just_wrote: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), hears: AtomicBool::new(false), kind: AtomicUsize::new(kind), name, album: Album::default(), words: OnceLock::new(), asks: Mutex::default(), files: AtomicBool::new(false), hosts, https_host, ports, open: AtomicBool::new(open), lan: (!open).then(Mutex::default) }
+        Shared { drawn, ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), front: AtomicUsize::new(0), tokens: AtomicU64::new(0), read_tokens: AtomicU64::new(0), read_us: AtomicU64::new(0), wrote_tokens: AtomicU64::new(0), wrote_us: AtomicU64::new(0), cached: AtomicU64::new(0), just_read: AtomicU64::new(0), just_wrote: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), hears: AtomicBool::new(false), speaks: AtomicBool::new(false), spoken: Default::default(), kind: AtomicUsize::new(kind), name, album: Album::default(), words: OnceLock::new(), asks: Mutex::default(), files: AtomicBool::new(false), hosts, https_host, ports, open: AtomicBool::new(open), lan: (!open).then(Mutex::default) }
     }
     /// The slots as JSON; none with one slot, where the other numbers say it all.
     fn agents(&self) -> String {
@@ -110,10 +112,12 @@ impl Shared {
         self.active.load(SeqCst).saturating_sub(run)
     }
 }
-struct Job { seen: String, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool>, return_progress: bool }
+struct Job { seen: String, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool>, return_progress: bool, /// the answer is to be heard, too
+    aloud: bool }
 #[derive(Clone, Copy)]
 struct Progress { total: usize, cache: usize, processed: usize, time_ms: f64 }
-enum Event { Piece(Piece), Progress(Progress), Done(Report), Failed(String) }
+enum Event { Piece(Piece), /// 24,000 samples a second, 16 bits
+    Sound(Vec<u8>), Progress(Progress), Done(Report), Failed(String) }
 fn send_progress(to: &Sender<Event>, total: usize, time_ms: f64, cache: usize, processed: usize) {
     let _ = to.send(Event::Progress(Progress { total, cache, processed: processed.min(total), time_ms }));
 }
@@ -154,7 +158,8 @@ impl Report {
 
 /// What the server does besides answering. `turns`: how prompts and answers share the time with --slots. `keeper`: chats on the SSD. `progress`: how often it says how fast it is.
 pub struct Extras { /// MiniCPM-o hears recordings
-    pub hears: bool, pub turns: Turns, pub keeper: Option<Keeper>, pub files: bool, pub progress: Option<Duration> }
+    pub hears: bool, /// and what it says aloud with
+    pub voice: Option<crate::minicpm::voice::talk::Talker>, pub turns: Turns, pub keeper: Option<Keeper>, pub files: bool, pub progress: Option<Duration> }
 /// While a prompt is read in portions, the others write on in between (--turns). Today's way favours the prompt.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Turns { Reading, Even, Writing }
@@ -191,6 +196,7 @@ impl Server {
         self.shared.files.store(x.files, SeqCst);
         self.shared.sees.store(eyes.is_some(), SeqCst);
         self.shared.hears.store(x.hears, SeqCst);
+        self.shared.speaks.store(x.voice.is_some(), SeqCst);
         let eyes = eyes.or(crate::minicpm::ears::FILE.get().filter(|_| x.hears).cloned()); // what the engine asks for is there if either is
         self.shared.kind.store(kind(tk.family), SeqCst);
         let tk = Arc::new(tk);
@@ -238,10 +244,23 @@ impl Server {
             let (first, max, sp) = (*job.ids.last().unwrap(), job.max, job.sp);
             let mut rules = job.rules.take();
             let mut talk = Talk::new(job, &tk, cached, swapped, read_ms, x.progress);
+            let mut voice = x.voice.as_mut().filter(|_| talk.job.aloud);
+            if let Some(v) = &mut voice { e.overhear(v.ring()); v.begin(sp.seed); }
+            let mut hoarse = None;
             {
                 let _d = Count::new(&self.shared.decoding);
-                e.generate(first, max, &sp, rules.as_mut(), &mut |id| talk.token(id, &tk, &self.shared));
+                e.generate(first, max, &sp, rules.as_mut(), &mut |id| {
+                    let goes_on = talk.token(id, &tk, &self.shared);
+                    if let (Some(v), Some(pos)) = (&mut voice, talk.says(id, &tk)) { if let Err(x) = v.word(id, pos, &mut |p| talk.sound(p)) { hoarse = Some(x); return false; } }
+                    goes_on && !talk.job.cancel.load(Relaxed)
+                });
             }
+            if let Some(v) = voice {
+                if hoarse.is_none() && !talk.job.cancel.load(SeqCst) { hoarse = v.end(talk.a.ended, &mut |p| talk.sound(p)).err(); }
+                e.overhear(0);
+                talk.told = Some(v.told);
+            }
+            if let Some(x) = hoarse { println!("{} the voice failed: {x}", clock()); let _ = talk.job.to.send(Event::Failed(x)); continue; }
             let s = e.stats();
             let told = Told { passes: s.passes - before.passes, guesses: s.guesses.saturating_sub(before.guesses), right: s.right.saturating_sub(before.right), lookups: s.lookups - before.lookups, cold: s.cold - before.cold, fault: e.fault() };
             self.shared.vram_experts.store(e.vram_experts(), SeqCst);
@@ -437,7 +456,8 @@ impl Pace {
     }
 }
 /// An answer that is being written, as its reader sees it.
-struct Talk { pace: Pace, job: Job, a: Answer, muse: bool, slot: Option<usize>, cached: usize, swapped: bool, read_ms: f64, n: usize, over: bool, first: Instant, thinking: bool, thought: usize, out: Vec<Piece>, wrote: Vec<u32>, said: (String, String, Vec<(String, String)>) }
+struct Talk { /// nothing more is said aloud: a tool call has begun
+    hush: bool, told: Option<crate::minicpm::voice::talk::Told>, first_sound: Option<f64>, asked: usize, pace: Pace, job: Job, a: Answer, muse: bool, slot: Option<usize>, cached: usize, swapped: bool, read_ms: f64, n: usize, over: bool, first: Instant, thinking: bool, thought: usize, out: Vec<Piece>, wrote: Vec<u32>, said: (String, String, Vec<(String, String)>) }
 impl Talk {
     fn new(mut job: Job, tk: &Tokenizer, cached: usize, swapped: bool, read_ms: f64, progress: Option<Duration>) -> Talk {
         let (stops, tools, schemas) = (std::mem::take(&mut job.stops), std::mem::take(&mut job.tools), std::mem::take(&mut job.schemas));
@@ -448,7 +468,7 @@ impl Talk {
             Family::Gemma => Answer::gemma(&job.start, stops, job.one_call, tools, schemas, job.begun.contains(&tk.c.think)),
             Family::Tekken => Answer::new(&job.start, stops, job.one_call, tools),
         };
-        Talk { pace: Pace::new(progress, Instant::now()), a, muse: tk.family == Family::Muse, slot: None, cached, swapped, read_ms, n: 0, over: false, first: Instant::now(), thinking: within_thought(&job.ids, &job.begun, tk), thought: 0, out: vec![], wrote: std::mem::take(&mut job.begun), said: Default::default(), job }
+        Talk { hush: false, told: None, first_sound: None, asked: job.ids.len(), pace: Pace::new(progress, Instant::now()), a, muse: tk.family == Family::Muse, slot: None, cached, swapped, read_ms, n: 0, over: false, first: Instant::now(), thinking: within_thought(&job.ids, &job.begun, tk), thought: 0, out: vec![], wrote: std::mem::take(&mut job.begun), said: Default::default(), job }
     }
     /// Takes the next token. Whether the answer goes on.
     fn token(&mut self, id: u32, tk: &Tokenizer, sh: &Shared) -> bool {
@@ -466,6 +486,19 @@ impl Talk {
         for p in &self.out { match p { Piece::Think(t) => self.said.0 += t, Piece::Text(t) => self.said.1 += t, Piece::Call { name, args } => self.said.2.push((name.clone(), args.clone())) } }
         for p in self.out.drain(..) { if self.job.to.send(Event::Piece(p)).is_err() { self.job.cancel.store(true, SeqCst); } }
         !self.over && !self.job.cancel.load(Relaxed)
+    }
+    /// Where in the chat the token stands that `token` has just taken, if it is one to be said aloud: a word of the answer, not of a thought or a tool call.
+    fn says(&mut self, id: u32, tk: &Tokenizer) -> Option<usize> {
+        if self.thinking || self.hush { return None; }
+        if tk.is_special(id) { self.hush = id != tk.c.think_end; return None; }
+        if self.said.1.is_empty() && tk.bytes(id).iter().all(|b| b.is_ascii_whitespace()) { return None; } // line breaks after a thought
+        Some(self.asked + self.n - 1)
+    }
+    /// Hands out sound. Whether to go on.
+    fn sound(&mut self, p: &[f32]) -> bool {
+        if self.first_sound.is_none() { self.first_sound = Some(self.first.elapsed().as_secs_f64() * 1000.0); }
+        if self.job.to.send(Event::Sound(crate::minicpm::voice::test::pcm16(p))).is_err() { self.job.cancel.store(true, SeqCst); }
+        !self.job.cancel.load(Relaxed)
     }
     /// The last pieces, the numbers, and a line for the window.
     fn end(mut self, told: Told, rules: Option<&Rules>, sh: &Shared, experts: bool) {
@@ -486,7 +519,7 @@ impl Talk {
             if self.pace.every.is_some() && r.prompt > r.cached { format!(" ({:.0} tok/s)", (r.prompt - r.cached) as f64 / (r.read_ms / 1000.0).max(1e-9)) } else { String::new() },
             if self.swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / told.passes.max(1) as f64,
             if experts { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - told.cold as f64 / told.lookups.max(1) as f64)) } else { String::new() },
-            if job.seen.is_empty() { String::new() } else { format!(" | {}", job.seen) }, rules.map_or(String::new(), |r| r.told()), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
+            if job.seen.is_empty() { String::new() } else { format!(" | {}", job.seen) } + &self.told.map_or(String::new(), |t| format!(" | {:.1} s of speech, the first after {:.0} ms; {:.0} ms for its sounds, {:.0} ms to make them heard", t.samples as f64 / 24000.0, self.first_sound.unwrap_or(0.0), t.speaking, t.sounding)), rules.map_or(String::new(), |r| r.told()), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
         let _ = job.to.send(match told.fault { Some(why) => Event::Failed(why.into()), None => Event::Done(r) });
     }
 }
@@ -773,6 +806,10 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     let bad = |e: String| ("invalid_request_error", e);
     if b.get("n").and_then(|n| n.num()).is_some_and(|n| n != 1.0) { return Err(bad("only n = 1 is supported".into())); }
     let form = form(b).map_err(bad)?;
+    if tk.family == Family::MiniCpm && crate::minicpm::chat::speaks(b).map_err(bad)?.is_some() {
+        if !sh.speaks.load(SeqCst) { return Err(bad("this server does not speak: start it with --voice on".into())); }
+        if form.is_some() { return Err(bad("an answer in JSON cannot be spoken: leave out response_format, or \"audio\" in modalities".into())); }
+    }
     let sp = sampling(b, tk.family, prompt::thinks(b, tk), sh.drawn).map_err(bad)?;
     let stops: Vec<String> = match b.get("stop") { Some(J::Str(s)) => vec![s.clone()], Some(J::Arr(a)) => a.iter().filter_map(|s| s.str()).map(|s| s.to_string()).collect(), _ => vec![] };
     let (sees, hears) = (sh.sees.load(SeqCst), sh.hears.load(SeqCst));
@@ -836,6 +873,22 @@ fn attached(all: &[(usize, Arc<Picture>)]) -> String {
     let sounds = all.iter().filter(|p| p.1.kind == Kind::Sound).count();
     [(all.len() - sounds, "picture(s)"), (sounds, "recording(s)")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", ")
 }
+/// How long a spoken answer is known by its name, in answers.
+const SPOKEN: usize = 256;
+fn remember(sh: &Shared, id: &str, text: &str) { let mut m = sh.spoken.lock().unwrap(); if m.len() >= SPOKEN { m.pop_front(); } m.push_back((id.into(), text.into())); }
+fn audio_id(id: &str) -> String { format!("audio_{}", id.rsplit("pyro").next().unwrap_or(id)) }
+/// Spoken answers come back in a chat as `"audio": {"id": ...}` alone: puts in what was said.
+fn recalled(mut b: J, sh: &Shared) -> Result<J, String> {
+    let J::Obj(o) = &mut b else { return Ok(b) };
+    for (_, m) in o.iter_mut().filter(|(k, _)| k == "messages") { if let J::Arr(all) = m { for m in all {
+        let empty = m.get("content").is_none_or(|c| c.str() == Some(""));
+        let Some(id) = m.get("audio").and_then(|a| a.get("id")).and_then(|i| i.str()).map(str::to_string) else { continue };
+        if !empty { continue; }
+        let said = match m.get("audio").and_then(|a| a.get("transcript")).and_then(|t| t.str()) { Some(t) => t.to_string(), None => sh.spoken.lock().unwrap().iter().find(|x| x.0 == id).map(|x| x.1.clone()).ok_or(format!("the spoken answer '{id}' is no longer known here: send its transcript as content"))? };
+        if let J::Obj(o) = m { o.retain(|(k, _)| k != "content"); o.push(("content".into(), J::Str(said))); }
+    } } }
+    Ok(b)
+}
 /// Returns whether the connection can be used again.
 fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, responses: bool) -> std::io::Result<bool> {
     let _active = Count::new(&sh.active);
@@ -846,6 +899,9 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, respon
         if gone(s) { return Ok(false); }
         std::thread::sleep(Duration::from_millis(100));
     };
+    let b = match recalled(b, sh) { Ok(b) => b, Err(e) => { reply(s, Some(rq), 400, &fail("invalid_request_error", &e))?; return Ok(rq.keep); } };
+    let aloud = if tk.family == Family::MiniCpm { crate::minicpm::chat::speaks(&b).unwrap_or(None) } else { None };
+    if responses && aloud.is_some() { reply(s, Some(rq), 400, &fail("invalid_request_error", "spoken answers come from /v1/chat/completions only"))?; return Ok(rq.keep); }
     let (p, sp, stops, max, rules) = match plan(&b, tk, *ctx, sh) { Ok(x) => x, Err((kind, e)) => { reply(s, Some(rq), 400, &fail(kind, &e))?; return Ok(rq.keep); } };
     let id = format!("chatcmpl-pyro{:x}-{}", now() as u64, sh.serial.fetch_add(1, SeqCst));
     let made = now() as u64;
@@ -855,9 +911,9 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, respon
     let (to, events) = channel();
     let stream = b.get("stream").is_some_and(|x| x.is_true());
     let return_progress = !responses && stream && b.get("return_progress").is_some_and(|x| x.is_true());
-    if jobs.send(Job { seen: attached(&p.pictures), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone(), return_progress }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
+    if jobs.send(Job { seen: attached(&p.pictures), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone(), return_progress, aloud: aloud.is_some() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
     let r = if responses { answer(s, rq, &events, &mut crate::responses::Writer::new(stream, id.rsplit("pyro").next().unwrap_or(&id), made, &model)) }
-        else if stream { streamed(s, rq, &b, &events, &id, made, &model) } else { whole(s, rq, &events, &id, made, &model) };
+        else if stream { streamed(s, rq, &b, &events, &id, made, &model, sh, aloud.is_some()) } else { whole(s, rq, &events, &id, made, &model, sh, aloud) };
     if !matches!(r, Ok(Some(_))) { cancel.store(true, SeqCst); } // the client left or cannot be written to
     r.map(|k| k.unwrap_or(false))
 }
@@ -902,11 +958,13 @@ fn progress_advances(last: Option<usize>, processed: usize) -> bool {
     last.is_none_or(|last| processed > last)
 }
 
-fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &str, made: u64, model: &str) -> std::io::Result<Option<bool>> {
+#[allow(clippy::too_many_arguments)]
+fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &str, made: u64, model: &str, sh: &Shared, aloud: bool) -> std::io::Result<Option<bool>> {
     s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n{}Connection: close\r\n\r\n", cors(Some(rq))).as_bytes())?;
     let head = format!("{{\"id\":\"{id}\",\"object\":\"chat.completion.chunk\",\"created\":{made},\"model\":{}", q(model));
     let chunk = |delta: &str, finish: &str, more: &str| format!("data: {head},\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{finish}}}]{more}}}\n\n");
-    s.write_all(chunk("{\"role\":\"assistant\",\"content\":\"\"}", "null", "").as_bytes())?;
+    let (voice, mut said) = (audio_id(id), String::new());
+    s.write_all(chunk(&if aloud { format!("{{\"role\":\"assistant\",\"content\":null,\"audio\":{{\"id\":\"{voice}\"}}}}") } else { "{\"role\":\"assistant\",\"content\":\"\"}".into() }, "null", "").as_bytes())?;
     let mut sent = Some(Instant::now());
     let (mut seen, mut n) = (Instant::now(), 0);
     let mut last_processed = None;
@@ -917,7 +975,9 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
         loop {
             match e {
                 Event::Piece(Piece::Think(t)) => o += &chunk(&format!("{{\"reasoning_content\":{}}}", q(&t)), "null", ""),
+                Event::Piece(Piece::Text(t)) if aloud => { said += &t; o += &chunk(&format!("{{\"audio\":{{\"id\":\"{voice}\",\"transcript\":{}}}}}", q(&t)), "null", ""); }
                 Event::Piece(Piece::Text(t)) => o += &chunk(&format!("{{\"content\":{}}}", q(&t)), "null", ""),
+                Event::Sound(p) => o += &chunk(&format!("{{\"audio\":{{\"id\":\"{voice}\",\"data\":\"{}\"}}}}", crate::picture::to_base64(&p)), "null", ""),
                 Event::Piece(Piece::Call { name, args }) => { o += &chunk(&format!("{{\"tool_calls\":[{}]}}", call_json(Some(n), id, n, &name, &args)), "null", ""); n += 1; }
                 Event::Progress(p) => {
                     // A new portion can repeat the last position; keep the stream monotonic.
@@ -928,6 +988,7 @@ fn streamed(s: &mut TcpStream, rq: &Request, b: &J, ev: &Receiver<Event>, id: &s
                 }
                 Event::Failed(x) => { s.write_all(format!("{o}data: {}\n\n", fail("engine_error", &x)).as_bytes())?; return Ok(Some(false)); }
                 Event::Done(r) => {
+                    if aloud { remember(sh, &voice, &said); o += &chunk(&format!("{{\"audio\":{{\"id\":\"{voice}\",\"expires_at\":{}}}}}", made + 86400), "null", ""); }
                     o += &chunk("{}", &q(r.finish), &format!(",\"timings\":{}", r.timings()));
                     if b.get("stream_options").and_then(|x| x.get("include_usage")).is_some_and(|x| x.is_true()) { o += &format!("data: {head},\"choices\":[],\"usage\":{}}}\n\n", r.usage()); }
                     o += "data: [DONE]\n\n";
@@ -952,7 +1013,7 @@ fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::
         loop {
             match e {
                 Event::Piece(p) => o += &w.piece(p),
-                Event::Progress(_) => {},
+                Event::Progress(_) | Event::Sound(_) => {},
                 Event::Failed(x) if w.stream => { s.write_all((o + &w.failed(&x)).as_bytes())?; return Ok(Some(false)); }
                 Event::Failed(x) => { reply(s, Some(rq), 500, &fail("engine_error", &x))?; return Ok(Some(rq.keep)); }
                 Event::Done(r) => {
@@ -968,8 +1029,9 @@ fn answer(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, w: &mut crate::
     }
 }
 
-fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: u64, model: &str) -> std::io::Result<Option<bool>> {
-    let (mut think, mut text, mut calls) = (String::new(), String::new(), vec![]);
+#[allow(clippy::too_many_arguments)]
+fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: u64, model: &str, sh: &Shared, aloud: Option<crate::minicpm::chat::Sound>) -> std::io::Result<Option<bool>> {
+    let (mut think, mut text, mut calls, mut sound) = (String::new(), String::new(), vec![], vec![]);
     let mut seen = Instant::now();
     loop {
         match next(s, ev, &mut seen, &mut None)? {
@@ -978,9 +1040,16 @@ fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: 
             Some(Event::Piece(Piece::Text(t))) => text += &t,
             Some(Event::Piece(Piece::Call { name, args })) => calls.push(call_json(None, id, calls.len(), &name, &args)),
             Some(Event::Progress(_)) => {},
+            Some(Event::Sound(p)) => sound.extend(p),
             Some(Event::Failed(x)) => { reply(s, Some(rq), 500, &fail("engine_error", &x))?; return Ok(Some(rq.keep)); }
             Some(Event::Done(r)) => {
-                let mut m = format!("{{\"role\":\"assistant\",\"content\":{}", if text.is_empty() && !calls.is_empty() { "null".into() } else { q(&text) });
+                let mut m = format!("{{\"role\":\"assistant\",\"content\":{}", if aloud.is_some() || text.is_empty() && !calls.is_empty() { "null".into() } else { q(&text) });
+                if let Some(form) = aloud.filter(|_| !text.is_empty() || calls.is_empty()) {
+                    let voice = audio_id(id);
+                    remember(sh, &voice, &text);
+                    let data = if form == crate::minicpm::chat::Sound::Wav { [crate::minicpm::voice::test::wav_head(sound.len()), std::mem::take(&mut sound)].concat() } else { std::mem::take(&mut sound) };
+                    m += &format!(",\"audio\":{{\"id\":\"{voice}\",\"data\":\"{}\",\"transcript\":{},\"expires_at\":{}}}", crate::picture::to_base64(&data), q(&text), made + 86400);
+                }
                 if !think.is_empty() { m += &format!(",\"reasoning_content\":{}", q(&think)); }
                 if !calls.is_empty() { m += &format!(",\"tool_calls\":[{}]", calls.join(",")); }
                 reply(s, Some(rq), 200, &format!("{{\"id\":\"{id}\",\"object\":\"chat.completion\",\"created\":{made},\"model\":{},\"choices\":[{{\"index\":0,\"message\":{m}}},\"finish_reason\":\"{}\"}}],\"usage\":{},\"timings\":{}}}", q(model), r.finish, r.usage(), r.timings()))?;

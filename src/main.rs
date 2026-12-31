@@ -34,7 +34,7 @@ mod win;
 use run::{Engine, Options, Penalty, Sampling, Stats};
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// From Cargo.toml. CHANGELOG.md says what each version brought.
@@ -79,8 +79,10 @@ Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost rel
         --picture-tokens 70|140|280|560|1120 (Gemma: how closely it looks at a picture, default 280)
 Sampling: --n 2048  --temp, --top-p, --min-p, --top-k (chat: values for each model, see docs/USAGE.md; bench: --temp 0)  --seed N  --repeat 1.0 --window 64  --frequency 0  --presence 0";
 
+#[derive(Clone)]
 pub struct Args { pub pos: Vec<String>, opt: HashMap<String, String> }
 impl Args {
+    fn set(&mut self, k: &str, v: &str) { self.opt.insert(k.into(), v.into()); }
     fn parse(it: impl Iterator<Item = String>) -> Result<Args, String> {
         let (mut pos, mut opt) = (vec![], HashMap::new());
         let mut it = it.peekable();
@@ -157,6 +159,52 @@ fn ears_file(a: &Args) -> Option<PathBuf> {
     let dir = if model.is_dir() { model } else { model.parent()?.to_path_buf() };
     let any = |d: PathBuf| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gguf") && p.file_name().is_some_and(|n| n.to_string_lossy().contains("audio")) && minicpm::ears::usable(p).is_ok());
     any(dir.join("audio")).or_else(|| any(dir))
+}
+/// The files MiniCPM-o speaks with, in the folder of the model.
+fn voice_files(a: &Args) -> Result<minicpm::voice::Files, String> {
+    let model = model_dir(a)?;
+    minicpm::voice::Files::near(if model.is_dir() { &model } else { model.parent().ok_or("no folder")? })
+}
+/// `say TEXT --out FILE.wav`: a given text, spoken. The language model has to be there: what it thinks at each word is half of what the voice hears.
+fn say(a: &Args) -> Result<(), String> {
+    let text = a.pos.get(1).ok_or("say needs a text")?;
+    let out = a.str("out").unwrap_or("said.wav");
+    let mut b = a.clone();
+    b.set("voice", "on");
+    let (mut e, tk) = load(&b)?;
+    let mut t = talker(&mut *e).ok_or("no voice")?;
+    let mut ids = ask(&tk, a.str("system"), "off", &format!("Read this text aloud, word for word:\n\n{text}"), None)?.ids;
+    ids.push(tok::mini::SPEAK);
+    let words = tk.encode(text);
+    e.prepare(&ids)?;
+    let (from, mut pcm) = (ids.len(), vec![]);
+    let t0 = Instant::now();
+    e.overhear(t.ring());
+    t.begin(a.num("seed", 0u64)?);
+    e.feed(&ids[e.tokens().len()..], 1, None);
+    for (i, c) in words.chunks(minicpm::voice::speak::WORDS).enumerate() {
+        e.feed(c, c.len().min(e.widest()), None);
+        for (j, w) in c.iter().enumerate() { t.word(*w, from + i * minicpm::voice::speak::WORDS + j, &mut |p| { pcm.extend_from_slice(p); true })?; }
+    }
+    t.end(true, &mut |p| { pcm.extend_from_slice(p); true })?;
+    let secs = pcm.len() as f64 / minicpm::voice::RATE as f64;
+    std::fs::write(out, minicpm::voice::test::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
+    eprintln!("{secs:.1} s of speech in {:.2} s ({:.0} ms for its sounds, {:.0} ms to make them heard): {out}", t0.elapsed().as_secs_f64(), t.told.speaking, t.told.sounding);
+    Ok(())
+}
+/// Folders with inputs and what a reference made of them, see src/minicpm/voice/test.rs.
+fn voice_test(a: &Args) -> Result<(), String> {
+    use minicpm::voice::{test, Voice};
+    hip::init(gpu_wanted(a)?)?;
+    let t = std::time::Instant::now();
+    let mut v = Voice::load(&voice_files(a)?, hip::Stream::new())?;
+    println!("loaded in {:.1} s; VRAM: words to sound tokens {}, tokens to frames {}, frames to sound {} MiB", t.elapsed().as_secs_f32(), v.vram[0] >> 20, v.vram[1] >> 20, v.vram[2] >> 20);
+    for d in &a.pos[1..] {
+        let d = Path::new(d);
+        if d.join("words.i32").exists() { test::speaker(&mut v, d)?; }
+        if d.join("tokens.i32").exists() { test::windows(&mut v, d, a.num("rounds", 3usize)?)?; test::vocoder(&mut v, d)?; }
+    }
+    Ok(())
 }
 /// What a check or a chat is to see (--picture FILE) or to hear (--sound FILE).
 fn attachment(a: &Args, kind: picture::Kind) -> Result<Option<std::sync::Arc<picture::Picture>>, String> {
@@ -287,6 +335,9 @@ fn table_fits(g: &gguf::Gguf) -> bool {
     g.tensor("per_layer_token_embd.weight").is_ok_and(|t| gguf::is_table(t.ty) || (qwen || deepseek) && gguf::is_more_table(t.ty) || deepseek && gguf::is_k_table(t.ty))
 }
 
+/// The voice that `load` has loaded, for whoever speaks.
+static VOICE: std::sync::Mutex<Option<minicpm::voice::Voice>> = std::sync::Mutex::new(None);
+fn talker(e: &mut dyn Engine) -> Option<minicpm::voice::talk::Talker> { let v = VOICE.lock().unwrap().take()?; let s = e.overhear(0)?; Some(minicpm::voice::talk::Talker::new(v, s)) }
 fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     let t0 = Instant::now();
     let eyes_memory = picture::EyesMemory::parse(a.str("eyes-memory").unwrap_or("auto"))?;
@@ -311,6 +362,9 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         (Some(file), Some(scale)) if scale > 0.0 => Some(muse::lora::Lora::prepare(std::path::Path::new(file), scale)?),
         _ => None,
     };
+    let voice = match a.str("voice") { None | Some("off") => false, Some("on") => true, Some(x) => return Err(format!("--voice {x}: it is on or off")) };
+    if voice && tk.family != tok::Family::MiniCpm { return Err("--voice: only MiniCPM-o can speak".into()); }
+    if voice && a.num("slots", 1usize)? > 1 { return Err("--voice on works with one slot only: please leave out --slots".into()); }
     let (qwen, deepseek) = (tk.family == tok::Family::Qwen, tk.family == tok::Family::DeepSeek);
     if a.num("kv-spill", 0.0f64)? > 0.0 { if let Some(m) = no_spill(deepseek, is_next(&g), tk.family == tok::Family::MiniCpm) { return Err(format!("--kv-spill does not work with {m}: please leave it out")); } }
     if let Some(file) = a.str("ple") {
@@ -357,7 +411,15 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         (Loaded::G(m, d), v, None)
     } else if tk.family == tok::Family::MiniCpm {
         if matches!(a.str("draft"), Some(d) if d != "off") { return Err("--draft: there is no draft model for MiniCPM-o yet".into()); }
-        let m = minicpm::model::Model::load(&g, 16)?;
+        let mut m = minicpm::model::Model::load(&g, 16)?;
+        if voice {
+            let t = Instant::now();
+            let v = minicpm::voice::Voice::load(&voice_files(a)?, m.stream())?;
+            let n = v.vram.iter().sum::<usize>() + minicpm::voice::talk::HEARD * 8192;
+            eprintln!("  the voice takes {:.2} GiB of VRAM (loaded in {:.1} s)", n as f64 / (1u64 << 30) as f64, t.elapsed().as_secs_f32());
+            m.vram += n; // so many experts fewer beside it
+            *VOICE.lock().unwrap() = Some(v);
+        }
         let v = m.vram;
         (Loaded::C(m), v, None)
     } else if deepseek {
@@ -479,14 +541,20 @@ fn chat(a: &Args) -> Result<(), String> {
     let mut text = a.pos.get(1).ok_or("chat needs a text")?.clone();
     if let Some(f) = a.str("file") { text = format!("{}\n\n{text}", std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?); }
     let mut sp = a.sampling()?;
-    let (mut e, tk) = load(a)?;
+    let mut b = a.clone();
+    if a.str("speak").is_some() { b.set("voice", "on"); }
+    let (mut e, tk) = load(&b)?;
+    let mut voice = talker(&mut *e).filter(|_| a.str("speak").is_some());
+    let mut pcm: Vec<f32> = vec![];
     let (temp, top_p, min_p, top_k) = prompt::advised(tk.family, !matches!(a.str("effort"), Some("none" | "off")) && (tk.family != tok::Family::MiniCpm || a.str("effort").is_some()));
     (sp.temp, sp.top_p, sp.min_p, sp.top_k) = (a.num("temp", temp as f32)?, a.num("top-p", top_p as f32)?, a.num("min-p", min_p as f32)?, a.num("top-k", top_k as i32)?);
     let ids = if matches!(tk.family, tok::Family::Muse | tok::Family::Gemma | tok::Family::MiniCpm) {
         let pic = attachment(a, picture::Kind::for_model(tk.family))?;
         let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or(if tk.family == tok::Family::MiniCpm { "off" } else { "xhigh" }), &text, pic)?;
         if !q.pictures.is_empty() { e.open_eyes(senses(a).as_deref(), &q.pictures)?; e.set_pictures(q.pictures); }
-        q.ids
+        let mut ids = q.ids;
+        if a.str("speak").is_some() { if matches!(a.str("effort"), Some(x) if x != "off" && x != "none") { return Err("--speak: only without thoughts".into()); } ids.push(tok::mini::SPEAK); }
+        ids
     } else if tk.family == tok::Family::DeepSeek {
         let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::Deep, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
         let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or("high"), &text, pic)?;
@@ -525,15 +593,27 @@ fn chat(a: &Args) -> Result<(), String> {
     let before = e.stats();
     let (mut n, mut first) = (0usize, 0.0);
     let t = Instant::now();
+    if let Some(v) = &mut voice { e.overhear(v.ring()); v.begin(sp.seed); }
+    let (mut over, mut hush, mut fault) = (false, false, None);
     e.generate(*ids.last().unwrap(), a.num("n", 2048)?, &sp, None, &mut |id| {
         if n == 0 { first = t.elapsed().as_secs_f64(); }
         n += 1;
-        if tk.over(id) { return false; }
+        if tk.over(id) { over = true; return false; }
+        hush |= tk.is_special(id);
+        if let Some(v) = voice.as_mut().filter(|_| !hush) { if let Err(x) = v.word(id, ids.len() + n - 1, &mut |p| { pcm.extend_from_slice(p); true }) { fault = Some(x); return false; } }
         let mut o = std::io::stdout().lock();
         let _ = o.write_all(tk.bytes(id));
         let _ = o.flush();
         true
     });
+    if let Some(x) = fault { return Err(x); }
+    if let Some(v) = &mut voice {
+        v.end(over, &mut |p| { pcm.extend_from_slice(p); true })?;
+        let out = a.str("speak").unwrap();
+        std::fs::write(out, minicpm::voice::test::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
+        eprintln!("\n\n{:.1} s of speech ({:.0} ms for its sounds, {:.0} ms to make them heard): {out}", pcm.len() as f64 / minicpm::voice::RATE as f64, v.told.speaking, v.told.sounding);
+        e.overhear(0);
+    }
     let dt = t.elapsed().as_secs_f64() - first;
     eprintln!("\n\nread {} tokens in {tp:.2} s | wrote {n}: {}", ids.len(), report(&*e, before, n.saturating_sub(1), dt));
     if a.str("verify").is_some() {
@@ -900,7 +980,7 @@ fn serve(a: &Args) -> Result<(), String> {
     let (keep, files) = (a.num("keep-chats", 0.0f64)?, a.str("slot-save-path").map(PathBuf::from));
     match a.str("learn").unwrap_or("on") { "on" => habit::ON.store(true, std::sync::atomic::Ordering::Relaxed), "off" => {} x => return Err(format!("--learn {x}: it is on or off")) }
     let (mut e, tk) = load(a)?;
-    let x = server::Extras { hears: false, turns, progress, files: files.is_some(), keeper: keep::Keeper::open(&mut *e, keep, files)? };
+    let x = server::Extras { hears: false, voice: talker(&mut *e), turns, progress, files: files.is_some(), keeper: keep::Keeper::open(&mut *e, keep, files)? };
     println!("listening on http://127.0.0.1:{}/v1", ports[0]);
     let eyes = eyes_file(a).filter(|f| match picture::usable(f, picture::Kind::for_model(tk.family), e.width()) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
     let ears = ears_file(a).filter(|f| match minicpm::ears::usable(f) { Ok(()) => true, Err(x) => { eprintln!("  no recordings: {x}"); false } });
@@ -957,6 +1037,8 @@ fn main() {
             let live = match a.str("live") { None | Some("off") => false, Some("on") => true, Some(x) => return Err(format!("--live {x}: it is on or off")) };
             ears_file(&a).ok_or("no ears found: use --ears FILE".to_string()).and_then(|f| minicpm::ears::hear(&f, a.pos.get(1).ok_or("hear needs a recording")?, a.str("out"), live, gpu_wanted(&a)?, memory))
         }
+        Some("voice-test") => voice_test(&a),
+        Some("say") => say(&a),
         Some("bench") => bench(&a),
         Some("logits") => logits(&a),
         Some("plain") => plain(&a),

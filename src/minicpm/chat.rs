@@ -11,6 +11,23 @@ pub fn thinks(body: &J) -> Result<bool, String> {
     let set = body.get("reasoning_effort").or_else(|| body.get("reasoning").and_then(|r| r.get("effort"))).or_else(|| kw("reasoning_effort")).and_then(|e| e.str());
     match set { None | Some("none" | "off") => Ok(false), Some("minimal" | "low" | "medium" | "high" | "xhigh" | "max") => Ok(true), Some(e) => Err(format!("reasoning_effort '{e}' is unknown: this model thinks (low, medium, high) or does not (off)")) }
 }
+/// How the sound of an answer is packed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sound { Wav, Pcm16 }
+/// Whether the answer is to be spoken, too: OpenAI's `"modalities": ["text", "audio"]` and `"audio": {"format": ...}`.
+pub fn speaks(body: &J) -> Result<Option<Sound>, String> {
+    let Some(m) = body.get("modalities") else { return Ok(None) };
+    let J::Arr(m) = m else { return Err("'modalities' must be a list".into()) };
+    if let Some(x) = m.iter().find(|x| !matches!(x.str(), Some("text" | "audio"))) { return Err(format!("modalities: {} is neither \"text\" nor \"audio\"", x.python())); }
+    if !m.iter().any(|x| x.str() == Some("audio")) { return Ok(None); }
+    let streams = body.get("stream").is_some_and(|x| x.is_true());
+    match (body.get("audio").and_then(|a| a.get("format")).and_then(|f| f.str()), streams) {
+        (Some("pcm16"), _) | (None, true) => Ok(Some(Sound::Pcm16)),
+        (Some("wav") | None, false) => Ok(Some(Sound::Wav)),
+        (Some(f), true) => Err(format!("audio.format '{f}': a streamed answer comes as pcm16 (24000 samples a second, 16 bits, one channel)")),
+        (Some(f), false) => Err(format!("audio.format '{f}': this server knows wav and pcm16")),
+    }
+}
 /// The recording in a part: OpenAI's input_audio, or a data: URL as with pictures.
 fn sound(p: &J) -> Option<Result<String, String>> {
     let of = |k: &str| p.get(k).and_then(|x| x.str().or_else(|| x.get("url").or(x.get("data"))?.str()));
@@ -59,6 +76,12 @@ pub fn content(o: &mut Out, m: &J, parts: &[J]) -> Result<(), String> {
     let of = |s: &str| thinks(&J::parse(s).unwrap());
     for (s, want) in [("{}", false), (r#"{"reasoning_effort":"off"}"#, false), (r#"{"reasoning_effort":"high"}"#, true), (r#"{"enable_thinking":true}"#, true), (r#"{"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"high"}"#, false)] { assert_eq!(of(s), Ok(want), "{s}"); }
     assert!(of(r#"{"reasoning_effort":"loud"}"#).is_err());
+}
+#[test] fn who_wants_to_hear_it() {
+    let of = |s: &str| speaks(&J::parse(s).unwrap());
+    for (s, want) in [("{}", None), (r#"{"modalities":["text"]}"#, None), (r#"{"modalities":["text"],"audio":{"format":"wav"}}"#, None), (r#"{"modalities":["text","audio"]}"#, Some(Sound::Wav)), (r#"{"modalities":["audio"],"audio":{"voice":"alloy","format":"pcm16"}}"#, Some(Sound::Pcm16)),
+        (r#"{"modalities":["text","audio"],"stream":true}"#, Some(Sound::Pcm16)), (r#"{"modalities":["text","audio"],"stream":true,"audio":{"format":"pcm16"}}"#, Some(Sound::Pcm16))] { assert_eq!(of(s), Ok(want), "{s}"); }
+    for s in [r#"{"modalities":["text","audio"],"audio":{"format":"mp3"}}"#, r#"{"modalities":["text","audio"],"stream":true,"audio":{"format":"wav"}}"#, r#"{"modalities":["video"]}"#, r#"{"modalities":"audio"}"#] { assert!(of(s).is_err(), "{s}"); }
 }
 #[test] fn recordings_in_all_spellings() {
     let of = |s: &str| sound(&J::parse(s).unwrap());

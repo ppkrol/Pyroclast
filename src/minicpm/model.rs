@@ -104,6 +104,8 @@ impl Model {
         let eps = match g.meta.get("qwen35moe.attention.layer_norm_rms_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-6 };
         Ok(Model { blocks, norm, head, rot, words: dev + words.ty as Ptr, store: Store::none(), classes, names: vec![], source: None, later, kinds, host, eps, ctx: g.int("qwen35moe.context_length").unwrap_or(1 << 18) as usize, vram: l.v.total, draft: None, _s: l.s })
     }
+    /// The stream the weights came with, for what else is loaded beside them.
+    pub fn stream(&self) -> Stream { self._s }
     /// Loads the experts into `places` places in RAM; the ones with an address in `direct` end up there, in VRAM, and only there.
     /// Those in `skip` stay on the SSD.
     pub fn load_experts(&mut self, g: &Gguf, threads: usize, (sizes, places): (Sizes, usize), direct: Vec<Ptr>, skip: &[bool]) -> Result<(), String> {
