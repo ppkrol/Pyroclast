@@ -1,6 +1,10 @@
 // The recurrence of one value head over the tokens of a pass: the body of a kernel. Included twice by qwen4.cpp, for one chat and for
 // several (--slots), so that the kernel for one chat stays what it is.
+// GDN_GATE: what a gate's number goes through before it weighs the result: sigmoid, or silu for MiniCPM-o (minicpm.cpp).
 // GDN_HEAD: the head; GDN_FROM: the state before the first token; GDN_TO(t): where the state after token t goes.
+#ifndef GDN_GATE
+#define GDN_GATE sigmoid
+#endif
     LDS f32 c[384];                                        // q | k | v, 128 each
     LDS f32 o[128];
     const int h = GDN_HEAD, hk = h % HK, l = tid(), wave = l >> 5, lane = l & 31;
@@ -59,7 +63,7 @@
             for (int i = 0; i < 4; ++i) { y[i] = o[lane * 4 + i]; n += y[i] * y[i]; }
             n = rsqrt(lane_sum<32>(n) / (f32)D + a.eps);
 #pragma unroll
-            for (int i = 0; i < 4; ++i) a.out[(i64)t * HV * D + h * D + lane * 4 + i] = y[i] * n * a.norm[lane * 4 + i] * sigmoid(xt[GZ + h * D + lane * 4 + i]);
+            for (int i = 0; i < 4; ++i) a.out[(i64)t * HV * D + h * D + lane * 4 + i] = y[i] * n * a.norm[lane * 4 + i] * GDN_GATE(xt[GZ + h * D + lane * 4 + i]);
         }
         barrier();
     }

@@ -1,4 +1,4 @@
-// OpenAI chat messages -> the prompt of Qwen3.8-Flash-Next. Its tokens and the form of its tool calls are Qwen4's; the layout around them
+// OpenAI chat messages -> the prompt of Qwen3.8-Flash-Next, and of MiniCPM-o, whose layout is the same without a word about effort. Its tokens and the form of its tool calls are Qwen4's; the layout around them
 // follows the chat template in its GGUF file. The text of a message never becomes a control token.
 use crate::json::J;
 use crate::prompt::{meaning_of, role, Look, Memory, Out, Prompt, Start, PICTURE};
@@ -34,7 +34,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
     let mut o = Out { tk, ids: vec![], buf: String::new(), look, pictures: vec![] };
-    let effort = effort(body)?;
+    let effort = if tk.family == crate::tok::Family::MiniCpm { crate::minicpm::thinks(body)?.then_some("") } else { effort(body)? };
     let choice = body.get("tool_choice");
     let tools = if choice.and_then(|c| c.str()) == Some("none") { vec![] } else { tools(body) };
 

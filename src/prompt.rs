@@ -111,6 +111,7 @@ pub fn advised(family: tok::Family, thinks: bool) -> (f64, f64, f64, f64) {
         tok::Family::Tekken => (1.0, 1.0, 0.005, 0.0), // as Mistral says; with 0.7 and 0.95 more guesses are right, and it writes 8% faster (#154)
         tok::Family::Qwen if thinks => (1.0, 0.95, 0.0, 20.0),
         tok::Family::Qwen => (0.7, 0.8, 0.0, 20.0),
+        tok::Family::MiniCpm => (0.6, 0.95, 0.0, 20.0),
         tok::Family::Muse | tok::Family::Gemma => (1.0, 0.95, 0.0, 64.0),
         tok::Family::DeepSeek => (1.0, 1.0, 0.0, 0.0),
     }
@@ -118,7 +119,7 @@ pub fn advised(family: tok::Family, thinks: bool) -> (f64, f64, f64, f64) {
 /// Whether the model is to think at all.
 pub fn thinks(body: &J, tk: &Tokenizer) -> bool {
     if ["reasoning_budget_tokens", "thinking_budget_tokens"].iter().find_map(|k| body.get(k)).and_then(|n| n.num()) == Some(0.0) { return false; }
-    match tk.family { tok::Family::Qwen if tk.next => !matches!(crate::flash::chat::effort(body), Ok(None)), tok::Family::Qwen => crate::qwen4::chat::effort(body) != Ok("off"), _ => true } // the others want the same either way
+    match tk.family { tok::Family::Qwen if tk.next => !matches!(crate::flash::chat::effort(body), Ok(None)), tok::Family::Qwen => crate::qwen4::chat::effort(body) != Ok("off"), tok::Family::MiniCpm => crate::minicpm::thinks(body) == Ok(true), _ => true } // the others want the same either way
 }
 /// Whether the request leaves it open how long the model may think: no effort, no limit, no word against thinking.
 pub fn thoughts_open(body: &J) -> bool {
@@ -134,7 +135,7 @@ pub fn thoughts_open(body: &J) -> bool {
 pub fn thoughts_until(max: usize) -> usize { max.saturating_sub((max / 4).clamp(64, 1024)) }
 
 pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> Result<Prompt, String> {
-    match tk.family { tok::Family::Qwen if tk.next => return crate::flash::chat::build(body, tk, memory, look), tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), tok::Family::DeepSeek => return crate::deepseek::chat::build(body, tk, memory, look), tok::Family::Gemma => return crate::gemma::chat::build(body, tk, memory, look), tok::Family::Tekken => {} }
+    match tk.family { tok::Family::Qwen if tk.next => return crate::flash::chat::build(body, tk, memory, look), tok::Family::MiniCpm => return crate::flash::chat::build(body, tk, memory, look), tok::Family::Qwen => return crate::qwen4::chat::build(body, tk, memory, look), tok::Family::Muse => return crate::muse::chat::build(body, tk, memory, &crate::muse::chat::today(), look), tok::Family::DeepSeek => return crate::deepseek::chat::build(body, tk, memory, look), tok::Family::Gemma => return crate::gemma::chat::build(body, tk, memory, look), tok::Family::Tekken => {} }
     let mut base = 0;
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }

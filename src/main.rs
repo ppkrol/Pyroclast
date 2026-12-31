@@ -11,6 +11,7 @@ mod hip;
 mod json;
 mod keep;
 mod mem;
+mod minicpm;
 mod muse;
 mod nemochonk;
 mod picture;
@@ -159,6 +160,7 @@ fn eyes_file(a: &Args) -> Option<PathBuf> {
     let near = |kind: picture::Kind, wide: i64| gguf::draft_near(&dir, is, |g| picture::Kind::of(g) == Some(kind) && g.int("clip.vision.projection_dim").is_none_or(|n| n == wide));
     let (family, next) = family_guess(a);
     if family == tok::Family::DeepSeek { return find(dir, picture::Kind::Deep).or_else(|| find(up, picture::Kind::Deep)); }
+    if family == tok::Family::MiniCpm { return None; } // its picture reader is not supported yet
     if family == tok::Family::Gemma {
         let wide = gguf::Gguf::open(&model_dir(a).ok()?).ok()?.int("gemma4.embedding_length")?;
         let of = |f: PathBuf| gguf::Gguf::open(&f).is_ok_and(|g| g.int("clip.vision.projection_dim") == Some(wide)).then_some(f);
@@ -210,7 +212,7 @@ fn threads_for(cores: usize, asked: Option<usize>) -> usize {
 fn is_next(g: &gguf::Gguf) -> bool { g.int("qwen4exp.embedding_length") == Some(flash::model::H as i64) }
 /// The models whose old context cannot go to RAM. DeepSeek has no kernels for that. Flash-Next's have never been checked against the normal ones:
 /// `spill-test` knows only the sizes of the 35B model.
-fn no_spill(deepseek: bool, next: bool) -> Option<&'static str> { if deepseek { Some("DeepSeek") } else if next { Some(flash::sizes::NAME) } else { None } }
+fn no_spill(deepseek: bool, next: bool, mini: bool) -> Option<&'static str> { if deepseek { Some("DeepSeek") } else if mini { Some("MiniCPM-o") } else if next { Some(flash::sizes::NAME) } else { None } }
 /// Qwen4's n-gram table stays on the SSD if RAM cannot hold it beside the experts (--table ram|disk decides otherwise). Prompts are
 /// read a little faster with the table in RAM. So it goes there, and experts live in VRAM alone, as long as that leaves a decent context.
 /// `vram`: bytes the card has for Pyroclast.
@@ -279,7 +281,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         _ => None,
     };
     let (qwen, deepseek) = (tk.family == tok::Family::Qwen, tk.family == tok::Family::DeepSeek);
-    if a.num("kv-spill", 0.0f64)? > 0.0 { if let Some(m) = no_spill(deepseek, is_next(&g)) { return Err(format!("--kv-spill does not work with {m}: please leave it out")); } }
+    if a.num("kv-spill", 0.0f64)? > 0.0 { if let Some(m) = no_spill(deepseek, is_next(&g), tk.family == tok::Family::MiniCpm) { return Err(format!("--kv-spill does not work with {m}: please leave it out")); } }
     if let Some(file) = a.str("ple") {
         if !qwen && !deepseek { return Err("--ple is only for Qwen4 and DeepSeek models".into()); }
         other_table(&mut g, file)?;
@@ -301,7 +303,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     eprintln!("Pyroclast {VERSION} on {} ({}, {}, {card:.0} GiB), processor with {} cores, {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::cores().len(), cpu::kind());
     let mut drafts: Vec<PathBuf> = vec![]; // Muse keeps what its draft model has seen of a chat
     let mut paced = "Ryzen 9 9950X3D"; // whose times the processor's are compared with
-    enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model), F(flash::model::Model), M(muse::model::Model, Option<muse::draft::Draft>), D(deepseek::model::Model), G(gemma::dense::model::Model, Option<gemma::draft::Draft>), X(gemma::moe::model::Model) }
+    enum Loaded { N(nemochonk::model::Model), Q(qwen4::model::Model), F(flash::model::Model), M(muse::model::Model, Option<muse::draft::Draft>), D(deepseek::model::Model), G(gemma::dense::model::Model, Option<gemma::draft::Draft>), X(gemma::moe::model::Model), C(minicpm::model::Model) }
 
     let (m, vram, dg) = if tk.family == tok::Family::Muse {
         // the draft model lies next to the model: dflash-*.gguf or *-dflash.gguf
@@ -322,6 +324,11 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         let d = gemma_draft(a, &g, gemma::dense::model::H).map(|f| gemma::draft::Draft::load(&gguf::Gguf::open_draft(&f)?, gemma::dense::model::H, gemma::dense::model::HEADS, 16)).transpose()?;
         let v = m.vram + d.as_ref().map_or(0, |d| d.vram);
         (Loaded::G(m, d), v, None)
+    } else if tk.family == tok::Family::MiniCpm {
+        if matches!(a.str("draft"), Some(d) if d != "off") { return Err("--draft: there is no draft model for MiniCPM-o yet".into()); }
+        let m = minicpm::model::Model::load(&g, 16)?;
+        let v = m.vram;
+        (Loaded::C(m), v, None)
     } else if deepseek {
         // the guesser lies next to the model: dspark-*.gguf
         let file = match a.str("draft") { Some("off") => None, Some(d) => Some(PathBuf::from(d)), None => std::fs::read_dir(&g.dir).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("dspark-") && n.ends_with(".gguf") }))) };
@@ -366,7 +373,7 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
         }
     }
     *keep::FILES.lock().unwrap() = files;
-    let host = match &m { Loaded::N(m) => m.host, Loaded::Q(m) => m.host, Loaded::F(m) => m.host, Loaded::M(m, d) => m.table_bytes + d.as_ref().map_or(0, |d| d.host), Loaded::D(m) => m.host, Loaded::G(..) => 0, Loaded::X(m) => m.host };
+    let host = match &m { Loaded::N(m) => m.host, Loaded::Q(m) => m.host, Loaded::F(m) => m.host, Loaded::M(m, d) => m.table_bytes + d.as_ref().map_or(0, |d| d.host), Loaded::D(m) => m.host, Loaded::G(..) => 0, Loaded::X(m) => m.host, Loaded::C(m) => m.host };
     let gib = |x: f64| (x * (1u64 << 30) as f64) as usize;
     let ram = match a.str("ram") { Some(_) => Some(gib(a.num("ram", 0.0)?).saturating_sub(host)), None => win::free_ram().map(|n| n.saturating_sub(ram_left(a))) };
     // Swaps per batch. Where half of the experts are missing and cheap to fetch, more of them fill the card sooner: 8-bit Qwen4 passes are
@@ -403,7 +410,8 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     }
     Loaded::D(m) => Box::new(deepseek::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, 16, n, d, k))?),
     Loaded::G(m, d) => Box::new(gemma::dense::engine::Engine::new(m, d, opt)?),
-    Loaded::X(m) => Box::new(gemma::moe::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, 16, n, d, k))?) };
+    Loaded::X(m) => Box::new(gemma::moe::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, 16, n, d, k))?),
+    Loaded::C(m) => Box::new(minicpm::engine::Engine::new(m, opt, &|m, n, d, k| m.load_experts(&g, 16, n, d, k))?) };
     pins::ready();
     e.set_usual(tk.usual());
     show("with the engine", e.vram_bytes());
@@ -441,11 +449,11 @@ fn chat(a: &Args) -> Result<(), String> {
     if let Some(f) = a.str("file") { text = format!("{}\n\n{text}", std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?); }
     let mut sp = a.sampling()?;
     let (mut e, tk) = load(a)?;
-    let (temp, top_p, min_p, top_k) = prompt::advised(tk.family, !matches!(a.str("effort"), Some("none" | "off")));
+    let (temp, top_p, min_p, top_k) = prompt::advised(tk.family, !matches!(a.str("effort"), Some("none" | "off")) && (tk.family != tok::Family::MiniCpm || a.str("effort").is_some()));
     (sp.temp, sp.top_p, sp.min_p, sp.top_k) = (a.num("temp", temp as f32)?, a.num("top-p", top_p as f32)?, a.num("min-p", min_p as f32)?, a.num("top-k", top_k as i32)?);
-    let ids = if matches!(tk.family, tok::Family::Muse | tok::Family::Gemma) {
+    let ids = if matches!(tk.family, tok::Family::Muse | tok::Family::Gemma | tok::Family::MiniCpm) {
         let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::for_model(tk.family), 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
-        let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or("xhigh"), &text, pic)?;
+        let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or(if tk.family == tok::Family::MiniCpm { "off" } else { "xhigh" }), &text, pic)?;
         if !q.pictures.is_empty() { e.open_eyes(eyes_file(a).as_deref(), &q.pictures)?; e.set_pictures(q.pictures); }
         q.ids
     } else if tk.family == tok::Family::DeepSeek {
@@ -764,7 +772,7 @@ fn tune(a: &Args) -> Result<(), String> {
         match what { "bar" => e.opt().bar = x, "memory" => e.set_memory(x), "swaps" => e.opt().swaps = x as usize, "guess" => e.opt().guess = x as usize, "copy" => e.opt().copy = x as usize, _ => return Err(format!("--set {what}: unknown setting")) }
         let (mut line, mut all, mut spent, start) = (String::new(), 0.0, 0.0, e.stats());
         for (i, c) in CHATS.iter().enumerate() {
-            let ids = if tk.next || matches!(tk.family, tok::Family::Muse | tok::Family::DeepSeek | tok::Family::Gemma) { ask(&tk, None, "low", c, None)?.ids } else if tk.family == tok::Family::Qwen { prompt::qwen_chat(&tk, None, "low", c, None)?.0 } else {
+            let ids = if tk.next || matches!(tk.family, tok::Family::Muse | tok::Family::DeepSeek | tok::Family::Gemma | tok::Family::MiniCpm) { ask(&tk, None, "low", c, None)?.ids } else if tk.family == tok::Family::Qwen { prompt::qwen_chat(&tk, None, "low", c, None)?.0 } else {
                 let mut ids = vec![tok::BOS, tok::SETTINGS];
                 ids.extend(tk.encode("{\"reasoning_effort\": \"low\"}"));
                 ids.extend([tok::SETTINGS_END, tok::INST]);

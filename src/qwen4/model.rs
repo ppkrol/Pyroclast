@@ -191,13 +191,13 @@ fn as_q8(t: &Tensor, d: &[u8]) -> Vec<u8> {
 
 /// Where row `r` of a tensor goes in its matrix, so that rows the GPU needs together lie together (see kernels/qwen4.cpp).
 #[derive(Clone, Copy)]
-enum Order { Plain, Streams, Pair(usize) }
+pub(crate) enum Order { Plain, Streams, Pair(usize) }
 impl Order {
     fn at(self, r: usize) -> usize {
         match self { Order::Plain => r, Order::Streams => { let (s, h) = (r / H, r % H); (h >> 4) * 64 + s * 16 + (h & 15) } Order::Pair(up) => pair_row(up, r) }
     }
 }
-enum Job {
+pub(crate) enum Job {
     /// rows of a Q8_0 tensor -> rows of a device matrix
     Q8 { name: String, from: usize, rows: usize, to: Mat, at: usize, order: Order },
     /// a shared expert's gate and up, Q8_0, laid out like a routed expert's
@@ -217,13 +217,14 @@ enum Job {
 }
 
 /// `exact`: refuse weights that f16 cannot hold. Only the draft head, whose guesses are all checked, may round.
-struct Loader<'a> { g: &'a Gguf, jobs: Vec<Job>, v: Vram, s: Stream, halves: usize, exact: bool, four: bool, sort: Sort, nv: bool, iq: bool, kinds: Vec<u16> }
+/// src/minicpm/model.rs loads with it too.
+pub(crate) struct Loader<'a> { g: &'a Gguf, pub(crate) jobs: Vec<Job>, pub(crate) v: Vram, pub(crate) s: Stream, halves: usize, exact: bool, four: bool, sort: Sort, nv: bool, iq: bool, pub(crate) kinds: Vec<u16> }
 impl Loader<'_> {
     /// `dry`: only to find out whether the file fits, and what it needs: nothing is read, and the graphics card is not touched.
-    fn new(g: &Gguf, exact: bool, (four, nv, iq): (bool, bool, bool), sort: Sort, dry: bool) -> Loader<'_> {
+    pub(crate) fn new(g: &Gguf, exact: bool, (four, nv, iq): (bool, bool, bool), sort: Sort, dry: bool) -> Loader<'_> {
         Loader { g, jobs: vec![], v: if dry { Vram::counting() } else { Vram::new() }, s: if dry { Stream::nowhere() } else { Stream::new() }, halves: 0, exact, four, sort, nv, iq, kinds: vec![] }
     }
-    fn dev<T>(&mut self, v: &[T]) -> Ptr {
+    pub(crate) fn dev<T>(&mut self, v: &[T]) -> Ptr {
         let n = std::mem::size_of_val(v);
         let p = self.v.get(n);
         if self.v.dry { return p; }
@@ -231,7 +232,7 @@ impl Loader<'_> {
         self.s.sync();
         p
     }
-    fn floats(&mut self, name: &str, n: usize) -> Result<Ptr, String> {
+    pub(crate) fn floats(&mut self, name: &str, n: usize) -> Result<Ptr, String> {
         let t = self.g.tensor(name)?;
         if !is_float(t.ty) { return Err(format!("{name}: expected floats, found type {}", t.ty)); }
         if self.v.dry && t.count() == n { return Ok(self.v.get(n * 4)); }
@@ -268,7 +269,7 @@ impl Loader<'_> {
         Ok(())
     }
     /// Tensors one under the other, each in its own format: neighbours that have the same are one matrix.
-    fn several<const N: usize>(&mut self, parts: &[(String, usize)], k: usize) -> Result<[Mat; N], String> {
+    pub(crate) fn several<const N: usize>(&mut self, parts: &[(String, usize)], k: usize) -> Result<[Mat; N], String> {
         let mut out = [Mat::default(); N];
         let types = parts.iter().map(|p| self.g.tensor(&p.0).map(|t| if is_float(t.ty) { gguf::F32 } else { any::own(t.ty) })).collect::<Result<Vec<_>, _>>()?;
         let (mut i, mut m) = (0, 0);
@@ -351,14 +352,14 @@ impl Loader<'_> {
         Ok(Mix { norm: self.floats(norm, WIDE)?, inject: inj, down: d, up: u })
     }
     /// Reads everything that was planned but the experts, whose jobs it returns, with the factors.
-    fn run(&mut self, threads: usize, embed: *mut u8, ple: *mut u8) -> Result<(Vec<f32>, Vec<Job>), String> {
+    pub(crate) fn run(&mut self, threads: usize, embed: *mut u8, ple: *mut u8) -> Result<(Vec<f32>, Vec<Job>), String> {
         let (later, now) = std::mem::take(&mut self.jobs).into_iter().partition(|j| matches!(j, Job::Experts { .. }));
         Ok((run_all(self.g, now, threads, &Store::none(), [embed, ple], self.halves, (self.four, self.nv, self.iq), &self.kinds, false)?, later))
     }
 }
 /// Runs the jobs in file order, so the drive sees long sequential runs. Returns the factors.
 #[allow(clippy::too_many_arguments)]
-fn run_all(g: &Gguf, mut jobs: Vec<Job>, threads: usize, store: &Store, [embed, ple]: [*mut u8; 2], halves: usize, file: (bool, bool, bool), kinds: &[u16], together: bool) -> Result<Vec<f32>, String> {
+pub(crate) fn run_all(g: &Gguf, mut jobs: Vec<Job>, threads: usize, store: &Store, [embed, ple]: [*mut u8; 2], halves: usize, file: (bool, bool, bool), kinds: &[u16], together: bool) -> Result<Vec<f32>, String> {
     // expert by expert if they need a place only until they are whole
     if together { jobs.sort_by_key(|j| if let Job::Experts { b, e0, which, .. } = j { (*b, *e0, *which) } else { (0, 0, 0) }); } else { jobs.sort_by_key(|j| { let (n, f) = match j { Job::Q8 { name, from, .. } => (name.as_str(), *from), Job::Pair { gate, .. } => (gate.as_str(), 0), Job::Head { name, from, .. } => (*name, *from), Job::Rows { name, from, .. } => (name.as_str(), *from), Job::Half { parts, .. } => (parts[0].0.as_str(), 0), Job::Experts { name, e0, .. } => (name.as_str(), *e0), Job::Table { name, from, .. } => (*name, *from), Job::Words { from, .. } => ("token_embd.weight", *from) }; let t = g.tensor(n).unwrap(); (t.file, t.off, f) }); }
     let next = AtomicUsize::new(0);
@@ -385,7 +386,7 @@ fn run_all(g: &Gguf, mut jobs: Vec<Job>, threads: usize, store: &Store, [embed, 
 const STAGE: usize = 9 << 20;
 
 #[allow(clippy::too_many_arguments)]
-fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, store: &Store, host: [usize; 3], scales: &Mutex<Vec<f32>>, (four, nv, iq): (bool, bool, bool), kinds: &[u16]) -> Result<(), String> {
+pub(crate) fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, store: &Store, host: [usize; 3], scales: &Mutex<Vec<f32>>, (four, nv, iq): (bool, bool, bool), kinds: &[u16]) -> Result<(), String> {
     match j {
         Job::Q8 { name, from, rows, to, at, order } => {
             let k = to.k;
@@ -436,7 +437,7 @@ fn run(g: &Gguf, j: &Job, buf: &mut Aligned, stage: *mut u8, s: &Stream, store: 
         Job::Words { from, rows } => {
             let t = g.tensor("token_embd.weight")?;
             let d = g.read(t, from * H, rows * H, buf)?;
-            let part = kq::parts_in(t.ty, host[1] as *mut u8, VOCAB * H);
+            let part = kq::parts_in(t.ty, host[1] as *mut u8, t.count());
             for (i, b) in d.chunks_exact(t.bytes_of(256)).enumerate() { let i = from * H / 256 + i; unsafe { kq::store(t.ty, &kq::read(t.ty, b), part, i, |c| i * 8 + c) }; }
         }
         Job::Rows { name, from, rows, to, n, at, ty } => {
@@ -863,7 +864,7 @@ impl Draft {
     }
 }
 impl Loader<'_> {
-    fn moe(&mut self, b: usize) -> Result<Moe, String> {
+    pub(crate) fn moe(&mut self, b: usize) -> Result<Moe, String> {
         let n = |s: &str| format!("blk.{b}.{s}.weight");
         let kind = if self.four || self.iq { self.kind(b)? } else { 0 };
         if self.sort == Sort::Any {
@@ -890,7 +891,7 @@ impl Loader<'_> {
         Ok((Mat { w, s: 0, k: H, n: 2 * M, scale: f32::from_bits(g | u << 5), k6: false, kq: g }, Mat { scale: f32::from_bits(d), ..s2 }))
     }
     /// The matrix that a mixer's result goes through.
-    fn out(&mut self, name: &str, k: usize) -> Result<Mat, String> { let p = [(name.to_string(), H)]; if self.sort == Sort::Any { let [m] = self.several(&p, k)?; Ok(m) } else { self.dense(&p, k) } }
+    pub(crate) fn out(&mut self, name: &str, k: usize) -> Result<Mat, String> { let p = [(name.to_string(), H)]; if self.sort == Sort::Any { let [m] = self.several(&p, k)?; Ok(m) } else { self.dense(&p, k) } }
     /// Which of kq::KINDS the experts of block `b` are; with i-quants, their iq::kind; in a file of any formats, their any::kind.
     fn kind(&self, b: usize) -> Result<u16, String> {
         if self.iq {
@@ -915,7 +916,7 @@ impl Loader<'_> {
         round(self.sort.find(g, d).filter(|_| g == u))
             .ok_or_else(|| format!("block {b}: experts of types {g}, {u}, {d}. Of the 3- and 4-bit files only UD-Q3_K_XL, UD-Q4_K_XL and those with experts in Q4_K, Q6_K and Q8_0 are supported, with gate and up of the same type"))
     }
-    fn experts(&mut self, b: usize) -> Result<(), String> {
+    pub(crate) fn experts(&mut self, b: usize) -> Result<(), String> {
         let kind = if self.four || self.iq { self.kind(b)? } else { 0 };
         self.kinds.push(kind);
         for (which, t) in ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"].iter().enumerate() {

@@ -421,10 +421,6 @@ template <class K, class Out = f16, int KV = 0, class Where = Here> DEV void joi
     }
 #endif
 }
-KERNEL WG(256) void a_prep_near(AttnArgs a) { prepare<Kind<false>>(a); }
-KERNEL WG(512) void a_prep_far(AttnArgs a) { prepare<Kind<true>>(a); }
-KERNEL WG(NEAR_WAVES * 32) void a_near(AttnArgs a) { attend<Kind<false>>(a); }
-KERNEL WG(FAR_WAVES * 32) void a_far(AttnArgs a) { attend<Kind<true>>(a); }
 // 192: the most registers with which 8 waves fit on a SIMD unit of RDNA 3, two groups on a pair of units with 4.
 #ifndef FAR_REGS
 #define FAR_REGS 192
@@ -434,6 +430,11 @@ KERNEL WG(FAR_WAVES * 32) void a_far(AttnArgs a) { attend<Kind<true>>(a); }
 #else
 #define FEW_REGS __attribute__((amdgpu_num_vgpr(FAR_REGS)))
 #endif
+#ifndef NO_KERNELS                                         // whoever wants only the functions above
+KERNEL WG(256) void a_prep_near(AttnArgs a) { prepare<Kind<false>>(a); }
+KERNEL WG(512) void a_prep_far(AttnArgs a) { prepare<Kind<true>>(a); }
+KERNEL WG(NEAR_WAVES * 32) void a_near(AttnArgs a) { attend<Kind<false>>(a); }
+KERNEL WG(FAR_WAVES * 32) void a_far(AttnArgs a) { attend<Kind<true>>(a); }
 FEW_REGS KERNEL WG(FAR_WAVES * 32) void p_far(AttnArgs a) { attend<FarPrompt, 0, true>(a); }
 KERNEL WG(256) void a_join_near(AttnArgs a) { join<Kind<false>>(a); }
 KERNEL WG(512) void a_join_far(AttnArgs a) { join<Kind<true>>(a); }
@@ -506,4 +507,5 @@ SPANS_FAR(, 0)
 SPANS_FAR(_i8, KV_I8)
 SPANS_FAR(_k6, KV_K6V4)
 SPANS_FAR(_q4, KV_Q4)
+#endif
 #endif

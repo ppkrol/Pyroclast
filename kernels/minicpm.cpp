@@ -1,0 +1,250 @@
+// Pyroclast GPU kernels for the language model of MiniCPM-o 5.5 on RDNA 2, 3 and 4 (wave32): what Qwen4 35B-A3B does not have. Its experts,
+// its matrices and most of its linear attention are the same as Qwen4's, so those run on the kernels of qwen4.cpp (`qwen4a`), unchanged.
+// What is here: the words, a plain residual stream with one norm before each half of a layer, the end of a linear attention, whose gates go
+// through silu, and an attention that sees the whole chat.
+//
+// d_*: passes of a few tokens, FP32 throughout; p_*: prompts, whose activations are f16.
+#include "gemm.h"
+#include "tiles.h"
+#define HEADS 16                                           // of queries, 256 numbers each
+#define KV_NEAR 2                                          // of keys and of values: `Kind<false>` in gattn.h is this model's attention
+#define KV_FAR 2
+#define NEAR_WAVES 8
+#if RDNA2
+#define NEAR_SETS 3                                        // with 4 it does not fit into the registers; `dtokens` in graph.rs knows this too
+#else
+#define NEAR_SETS 4
+#endif
+#define FAR_WAVES 16
+#define FAR_SETS 4
+#define NO_KERNELS                                         // only the functions
+#include "gattn.h"
+
+#define H 2048
+#define KX 8
+#define VOCAB 248168
+#define GH (H / 8)                                         // threads of a group that goes over the whole width, 8 numbers each
+#define PROJ (HEADS * 512 + 2 * KV_NEAR * 256)             // an attention's projection: heads x (query 256 | gate 256) | keys | values
+typedef Kind<false> Whole;
+
+// ================================================================ words
+// From the table in page-locked RAM, whose format is in the lower bits of its address (any_word).
+struct WordArgs { const u8* table; const u32* ids; f32* h; };
+KERNEL WG(H / 32) void m_words(WordArgs a) {
+    const int t = gid(), b = tid();
+    const AnyWord w = any_word(a.table, a.ids[t], b, VOCAB, H);
+    f32* y = a.h + (i64)t * H + b * 32;
+#pragma unroll
+    for (int i = 0; i < 32; ++i) y[i] = w.v[i];
+}
+
+// ================================================================ the stream
+struct Route { u32 n_cold; u32 ids[KX]; f32 wts[KX]; i32 slots[KX]; };   // as in qwen4.cpp
+// u: what joins the stream, or 0. w: the norm of what comes next, or 0; its input goes to x.
+// With experts: u is the shared one's result, `part` those of the others in VRAM, `cpu` the sum of those that the processor did. In a pass
+// the shared one is weighed already and `flag` says when the processor is done; in a prompt its weight is worked out here from the
+// experts' input `in` and the row `gate`.
+struct NextArgs {
+    f32* h; const void* u; const f32* w; void* x;
+    const Route* route; const f32* part; const volatile u32* flag; const f32* cpu;
+    const f32* wts; const u8* on; const f16* in; const f32* gate;
+    u32 seq; f32 eps;
+};
+DEV void load8(const f32* p, f32 (&v)[8]) {
+    const f32x4 a = ((const f32x4*)p)[0], b = ((const f32x4*)p)[1];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) { v[i] = a[i]; v[4 + i] = b[i]; }
+}
+DEV void load8(const f16* p, f32 (&v)[8]) {
+    const f16x8 a = *(const f16x8*)p;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) v[i] = (f32)a[i];
+}
+DEV void store8(f32* p, const f32 (&v)[8]) { ((f32x4*)p)[0] = (f32x4){v[0], v[1], v[2], v[3]}; ((f32x4*)p)[1] = (f32x4){v[4], v[5], v[6], v[7]}; }
+DEV void store8(f16* p, const f32 (&v)[8]) { *(f16x8*)p = (f16x8){(f16)v[0], (f16)v[1], (f16)v[2], (f16)v[3], (f16)v[4], (f16)v[5], (f16)v[6], (f16)v[7]}; }
+DEV f32 over_group(f32 s, f32* sums) {
+    s = lane_sum<32>(s);
+    if ((tid() & 31) == 0) sums[tid() >> 5] = s;
+    barrier();
+    s = 0;
+#pragma unroll
+    for (int i = 0; i < GH / 32; ++i) s += sums[i];
+    barrier();
+    return s;
+}
+// Adds `u` to the stream and norms it for what comes next.
+template <class F> DEV void onward(const NextArgs& a, const f32 (&u)[8], bool more) {
+    LDS f32 sums[GH / 32];
+    const int at = tid() * 8; const i64 o = (i64)gid() * H + at;
+    f32 h[8];
+    load8(a.h + o, h);
+    if (more) {
+#pragma unroll
+        for (int i = 0; i < 8; ++i) h[i] += u[i];
+        store8(a.h + o, h);
+    }
+    if (!a.w) return;
+    f32 w[8], s = 0;
+    load8(a.w + at, w);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) s += h[i] * h[i];
+    const f32 k = rsqrt(over_group(s, sums) * (1.0f / H) + a.eps);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) h[i] = h[i] * k * w[i];
+    store8((F*)a.x + o, h);
+}
+template <class F> DEV void next(const NextArgs& a) {
+    f32 u[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    if (a.u) load8((const F*)a.u + (i64)gid() * H + tid() * 8, u);
+    onward<F>(a, u, a.u != 0);
+}
+KERNEL WG(GH) void d_next(NextArgs a) { next<f32>(a); }
+KERNEL WG(GH) void p_next(NextArgs a) { next<f16>(a); }
+// After the experts of a pass. The processor's sum is waited for here; nothing else in the pipeline ever waits for the host.
+KERNEL WG(GH) void d_next_moe(NextArgs a) {
+    const int l = tid(), t = gid(), at = l * 8;
+    const Route* route = a.route + t;
+    const bool cold = route->n_cold != 0 && a.flag;
+    if (cold) {
+        if (l == 0) while ((i32)(host_load(a.flag) - a.seq) < 0) __builtin_amdgcn_s_sleep(1);
+        barrier();
+    }
+    f32 v[8] = {0, 0, 0, 0, 0, 0, 0, 0}, u[8], q[KX][8], w[KX];
+    bool on[KX];
+    if (cold) load8(a.cpu + (i64)t * H + at, v);
+#pragma unroll
+    for (int k = 0; k < KX; ++k) { on[k] = route->slots[k] >= 0; w[k] = route->wts[k]; }
+    // all are loaded, and those that count are added: a branch around each load would make each wait for the one before
+#pragma unroll
+    for (int k = 0; k < KX; ++k) load8(a.part + ((i64)t * KX + k) * H + at, q[k]);
+    load8((const f32*)a.u + (i64)t * H + at, u);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+        f32 x = v[i];
+#pragma unroll
+        for (int k = 0; k < KX; ++k) { const f32 y = x + w[k] * q[k][i]; x = on[k] ? y : x; }
+        v[i] = x + u[i];
+    }
+    onward<f32>(a, v, true);
+}
+KERNEL WG(GH) void p_next_moe(NextArgs a) {
+    LDS f32 sums[GH / 32];
+    const int at = tid() * 8;
+    const i64 t = gid(), o = t * H + at;
+    f32 in[8], gate[8], u[8], v[8] = {0, 0, 0, 0, 0, 0, 0, 0}, g = 0;
+    load8(a.in + o, in); load8(a.gate + at, gate);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) g += in[i] * gate[i];
+    g = sigmoid(over_group(g, sums));
+    bool all = true;                                       // only a token that the processor did something for has a row to fetch over PCIe
+#pragma unroll
+    for (int k = 0; k < KX; ++k) all &= a.on[t * KX + k] != 0;
+    if (a.cpu && !all) load8(a.cpu + o, v);
+    load8((const f16*)a.u + o, u);
+#pragma unroll
+    for (int k = 0; k < KX; ++k) if (a.on[t * KX + k]) {
+        f32 q[8];
+        load8(a.part + (t * KX + k) * H + at, q);
+        const f32 w = a.wts[t * KX + k];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) v[i] += w * q[i];
+    }
+#pragma unroll
+    for (int i = 0; i < 8; ++i) v[i] += g * u[i];
+    onward<f16>(a, v, true);
+}
+
+// ================================================================ the end of a linear attention
+static constexpr int HK = 16, HV = 32, D = 128;            // key heads, value heads, their width; the projection as in qwen4.cpp
+static constexpr int GCONV = (2 * HK + HV) * D, GZ = GCONV, GBETA = GZ + HV * D, GALPHA = GBETA + HV, GDIM = GALPHA + HV;
+#define RING 7
+#define GDN_GATE silu
+struct GdnArgs {
+    const f32* x; const f32* conv; const f32* a_neg; const f32* dt_bias; const f32* norm; f32* out;
+    u8* st[RING]; u64 c_off, s_off; i32 ring, T; f32 eps;
+};
+#define GDN_HEAD gid()
+#define GDN_FROM a.st[a.ring]
+#define GDN_TO(t) a.st[(a.ring + 1 + t) % RING]
+KERNEL WG(256) void d_gdn(GdnArgs a) {
+#include "gdn.h"
+}
+// In a prompt only the norm and the gate differ from qwen4.cpp (p_gdn_norm). In place on o.
+struct PGdnArgs {
+    const f16* x; f16* c; const f32* conv; const f32* a_neg; const f32* dt_bias; const f32* norm;
+    const f32* conv_in; f32* conv_out; const f32* ssm_in; f32* ssm_out; f16* o; f32* prep; i32 T; f32 eps;
+};
+KERNEL WG(32) void p_gdn_norm(PGdnArgs a) {
+    const int h = gid(), t = gidy(), lane = tid(), d0 = h * D + lane * 4;
+    const f16x4 z = *(const f16x4*)(a.x + (i64)t * GDIM + GZ + d0);
+    f16x4* o = (f16x4*)(a.o + (i64)t * HV * D + d0);
+    const f16x4 v = *o;
+    const f32 y[4] = {(f32)v.x, (f32)v.y, (f32)v.z, (f32)v.w};
+    const f32 n = rsqrt(lane_sum<32>(y[0] * y[0] + y[1] * y[1] + y[2] * y[2] + y[3] * y[3]) / (f32)D + a.eps);
+    f16x4 r;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) r[i] = (f16)(y[i] * n * a.norm[lane * 4 + i] * silu((f32)z[i]));
+    *o = r;
+}
+
+// ================================================================ attention
+// Queries and keys are normed and turned, then `attend` in gattn.h does the work; the result of each head goes through its own gate.
+// a.y has the queries that are ready, [token][QKV]; p the projection, FP32 in a pass and f16 in a prompt.
+// rot, placed, shift, place: as in qwen4.cpp. With pictures, tokens before `placed` turn by place[position]: x = time, y = how far row and
+// column are from it, 16 bits each with a sign; those after by their position less `shift`.
+struct MiniArgs { AttnArgs a; const void* p; const f32* rot; const u32x2* place; i32 placed, shift; f32 eps; i32 pad; };
+// cos and sin of position * 1e7^(-i/32): the product of two exact rotations, for the position's lower 10 bits and the rest.
+DEV void turn(const f32* rot, u32 pos, int i, f32& c, f32& s) {
+    const f32* a = rot + ((pos & 1023) * 32 + i) * 2;
+    const f32* b = rot + ((1024 + (pos >> 10)) * 32 + i) * 2;
+    c = a[0] * b[0] - a[1] * b[1];
+    s = a[0] * b[1] + a[1] * b[0];
+}
+// 18 groups per token: 16 heads of queries, 2 of keys with their values.
+template <class F> DEV void ready(const MiniArgs& m) {
+    LDS f32 sums[8], first[64];
+    const AttnArgs& a = m.a;
+    const int g = gid(), t = gidy(), l = tid(), pos = a.pos + t, key = g - HEADS;
+    const F* p = (const F*)m.p + (i64)t * PROJ;
+    f32 x = (f32)p[key < 0 ? g * 512 + l : HEADS * 512 + key * 256 + l];
+    x *= rsqrt(over_group(x * x, sums) * (1.0f / 256.0f) + m.eps) * (key < 0 ? a.wq : a.wk)[l];
+    if (l < 64) first[l] = x;
+    barrier();
+    if (l < 64) {
+        const int i = l & 31, axis = i % 3;                // the frequencies go to time, rows and columns in turn
+        const u32x2 at = pos < m.placed ? m.place[pos] : (u32x2){(u32)(pos - m.shift), 0};
+        const i32 off = axis == 0 ? 0 : axis == 1 ? (i32)at.y >> 16 : (i32)(at.y << 16) >> 16;
+        f32 c, s;
+        turn(m.rot, at.x + off, i, c, s);
+        x = l < 32 ? first[i] * c - first[32 + i] * s : first[i] * s + first[32 + i] * c;
+    }
+    if (key < 0) { a.y[(i64)t * QKV<Whole> + g * 256 + l] = x * (1.0f / 16.0f); return; }
+    u8 *kb, *vb;
+    place<Whole, 0>(a, pos & ~3, kb, vb);
+    ((f16*)kb)[((pos & 3) * KV_NEAR + key) * 256 + l] = (f16)x;
+    ((f16*)vb)[(key * 256 + l) * 4 + (pos & 3)] = (f16)p[HEADS * 512 + (KV_NEAR + key) * 256 + l];
+}
+KERNEL WG(256) void d_ready(MiniArgs a) { ready<f32>(a); }
+KERNEL WG(256) void p_ready(MiniArgs a) { ready<f16>(a); }
+KERNEL WG(256) void d_attend(MiniArgs a) { attend<Whole>(a.a); }
+struct WholePrompt : Whole { static constexpr int SETS = PROMPT_SETS; };
+FEW_REGS KERNEL WG(256) void p_attend(MiniArgs a) { attend<WholePrompt, 0, true>(a.a); }
+// `join` of gattn.h, with the gate.
+template <class F> DEV void gated(const MiniArgs& m) {
+    const AttnArgs& a = m.a;
+    const int h = gid(), t = gidy(), d = tid();
+    const i64 at = (i64)t * a.parts * HEADS + h;
+    f32 mx = -3.4e38f, sum = 0, o = 0;
+#pragma unroll 1
+    for (int s = 0; s < a.parts; ++s) mx = __builtin_fmaxf(mx, a.dots[(at + s * HEADS) * 2]);
+#pragma unroll 1
+    for (int s = 0; s < a.parts; ++s) {
+        const f32 w = __ocml_exp_f32(a.dots[(at + s * HEADS) * 2] - mx);
+        sum += w * a.dots[(at + s * HEADS) * 2 + 1];
+        o += w * a.part[(at + s * HEADS) * 256 + d];
+    }
+    const f32 gate = sigmoid((f32)((const F*)m.p)[(i64)t * PROJ + h * 512 + 256 + d]);
+    ((F*)a.x)[((i64)t * HEADS + h) * 256 + d] = (F)(o * (1.0f / 16384.0f) / sum * gate);
+}
+KERNEL WG(256) void d_gated(MiniArgs a) { gated<f32>(a); }
+KERNEL WG(256) void p_gated(MiniArgs a) { gated<f16>(a); }

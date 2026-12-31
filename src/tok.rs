@@ -26,11 +26,12 @@ pub const SETTINGS: u32 = 36;
 pub const SETTINGS_END: u32 = 37;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Family { Tekken, Qwen, Muse, DeepSeek, Gemma }
+pub enum Family { Tekken, Qwen, Muse, DeepSeek, Gemma, /// MiniCPM-o: the words and control tokens of Qwen
+    MiniCpm }
 impl Family {
     /// By the header of a model's file.
     pub fn of(g: &Gguf) -> Family {
-        match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => Family::Qwen, Some(Value::Str(p)) if p == b"llama4" || p == b"inkling2" => Family::Muse, Some(Value::Str(p)) if p == b"joyai-llm" => Family::DeepSeek, _ if matches!(g.meta.get("tokenizer.ggml.model"), Some(Value::Str(m)) if m == b"gemma4") => Family::Gemma, _ => Family::Tekken }
+        match g.meta.get("tokenizer.ggml.pre") { Some(Value::Str(p)) if p.starts_with(b"qwen") => if crate::minicpm::known(g) { Family::MiniCpm } else { Family::Qwen }, Some(Value::Str(p)) if p == b"llama4" || p == b"inkling2" => Family::Muse, Some(Value::Str(p)) if p == b"joyai-llm" => Family::DeepSeek, _ if matches!(g.meta.get("tokenizer.ggml.model"), Some(Value::Str(m)) if m == b"gemma4") => Family::Gemma, _ => Family::Tekken }
     }
 }
 /// The control tokens the engine asks for. Muse has none for thoughts and tool calls: there `think` and the others are never written.
@@ -172,7 +173,7 @@ impl Tokenizer {
         let family = Family::of(g);
         let (usual, c) = match family {
             Family::Tekken => (types.iter().take_while(|&&t| t == 3).count() as u32..toks.len() as u32, Control { eos: EOS, think: THINK, think_end: THINK_END, calls: CALLS }),
-            Family::Qwen => {
+            Family::Qwen | Family::MiniCpm => {
                 for (id, want) in [(qwen::END_OF_TEXT, "<|endoftext|>"), (qwen::START, "<|im_start|>"), (qwen::END, "<|im_end|>"), (qwen::SEE, "<|vision_start|>"), (qwen::SEE_END, "<|vision_end|>"), (qwen::IMG, "<|image_pad|>"), (qwen::CALL, "<tool_call>"), (qwen::CALL_END, "</tool_call>"), (qwen::THINK, "<think>"), (qwen::THINK_END, "</think>")] {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this Qwen tokenizer is not supported")); }
                 }
@@ -248,7 +249,7 @@ impl Tokenizer {
     pub fn usual(&self) -> std::ops::Range<u32> { self.usual.clone() }
     pub fn len(&self) -> usize { self.bytes.len() }
     /// The token a text starts with in tests.
-    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen => qwen::START, Family::Muse => muse::BEGIN, Family::DeepSeek => deepseek::BEGIN, Family::Gemma => gemma::BEGIN } }
+    pub fn first(&self) -> u32 { match self.family { Family::Tekken => BOS, Family::Qwen | Family::MiniCpm => qwen::START, Family::Muse => muse::BEGIN, Family::DeepSeek => deepseek::BEGIN, Family::Gemma => gemma::BEGIN } }
     fn cls(&self, c: char) -> u8 { if (c as u32) < 128 { self.ascii[c as usize] } else { class(c) } }
 
     pub fn encode(&self, text: &str) -> Vec<u32> {

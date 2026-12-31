@@ -20,6 +20,9 @@ Layout:
   With 7 or 8 its kernels spill registers, and a pass costs more per token than with 6. Tests must not assume that `VT` divides anything
 - `src/muse/` Muse Glimmer: a dense model that lies in VRAM as a whole, so it has an engine of its own (`engine.rs`), its draft model
   (`draft.rs`), chat layout (`chat.rs`), several chats at once (`chats.rs`) and picture reader (`eyes.rs`). Kernels: `kernels/muse.cpp`, `kernels/museeyes.h`
+- `src/minicpm/` MiniCPM-o 5.5 (`general.architecture` qwen35moe), only its language model so far. It has the sizes of Qwen4 35B-A3B, so it takes the loader (`Sort::Any`), the experts and the kernels `qwen4a` of Qwen4 as they are,
+  and a small second module beside them, `kernels/minicpm.cpp`: words, a plain residual stream, an attention over the whole chat (`attend` of `gattn.h`), and the end of the linear attention, whose gates go through silu and not sigmoid.
+  Its tokens are Qwen's, so only the architecture tells the two apart (`Family::MiniCpm`). It has no draft model and only thinks if asked to. Its scores against llama.cpp: `docs/bench-results/2026-12-31-minicpm-o-text`
 - `src/qwen4/nv.rs` Qwen4 files with NVFP4 experts (made for the Ember engine: experts NVFP4, word table FP8, the rest Q8_0). Their word
   table takes 19.6 GiB of RAM, so with 32 GB most of their experts live in VRAM alone (`src/store.rs`): they are loaded like any others.
   `src/qwen4/kvq.rs` keys and values of the context in 8 or 4 bits (`--kv int8|nvfp4|q4_0`), the same rounding as the kernels, and its tests

@@ -3,17 +3,19 @@ import base64, http.client, json, socket, struct, sys, threading, time, urllib.e
 
 B = "http://127.0.0.1:8083"
 bad = 0
+usual = {}  # what a request says that has no word about thinking: MiniCPM-o only thinks if asked to, and most checks here want to see thoughts
+def full(body): return body if "reasoning_effort" in body else {**usual, **body}
 def check(name, ok, info=""):
     global bad
     bad += not ok
     print(("ok      " if ok else "FAILED  ") + name + (f"  | {info}" if info else ""), flush=True)
 def get(p, port=8083): return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}{p}", timeout=10))
 def post(body, headers={}, timeout=300):
-    r = urllib.request.Request(B + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
+    r = urllib.request.Request(B + "/v1/chat/completions", json.dumps(full(body)).encode(), {"Content-Type": "application/json", **headers})
     try: return 200, json.load(urllib.request.urlopen(r, timeout=timeout))
     except urllib.error.HTTPError as e: return e.code, json.load(e)
 def stream(body):
-    r = urllib.request.Request(B + "/v1/chat/completions", json.dumps({**body, "stream": True, "stream_options": {"include_usage": True}}).encode(), {"Content-Type": "application/json"})
+    r = urllib.request.Request(B + "/v1/chat/completions", json.dumps({**full(body), "stream": True, "stream_options": {"include_usage": True}}).encode(), {"Content-Type": "application/json"})
     out = {"text": "", "think": "", "calls": [], "finish": None, "usage": None, "timings": None, "done": False}
     for l in urllib.request.urlopen(r, timeout=300):
         l = l.decode("utf8").strip()
@@ -133,8 +135,12 @@ if "--only-slots" in sys.argv:
 # what the plugin and the launchers look at
 h, h2 = get("/health"), get("/health", 8082)
 arch = h2["arch"]  # the test runs against every model
-check("health on both ports", h["status"] == "ok" and arch in ("nemochonk", "qwen4", "muse", "deepseek", "gemma") and h["arch"] == arch and h["shim"] == arch + "-tools", f"{arch}, context {h['max_ctx']}, {h['vram_experts']} experts in VRAM")
-check("models", any(n in get("/v1/models")["data"][0]["id"] for n in {"nemochonk": ("NemoChonk",), "qwen4": ("Qwen4", "Qwen3.8"), "muse": ("Muse",), "deepseek": ("DeepSeek",), "gemma": ("emma", "G4")}[arch]) and get("/v1/models")["data"][0]["id"] == h["model"], h["model"])
+if arch == "minicpm":
+    s = stream({"messages": [u("What is 17 + 25? Only the number.")], "temperature": 0})
+    check("no thoughts unless asked for", not s["think"] and s["text"].strip() == "42", repr(s["text"][:60]))
+    usual = {"enable_thinking": True}
+check("health on both ports", h["status"] == "ok" and arch in ("nemochonk", "qwen4", "muse", "deepseek", "gemma", "minicpm") and h["arch"] == arch and h["shim"] == arch + "-tools", f"{arch}, context {h['max_ctx']}, {h['vram_experts']} experts in VRAM")
+check("models", any(n in get("/v1/models")["data"][0]["id"] for n in {"nemochonk": ("NemoChonk",), "qwen4": ("Qwen4", "Qwen3.8"), "muse": ("Muse",), "deepseek": ("DeepSeek",), "gemma": ("emma", "G4"), "minicpm": ("MiniCPM",)}[arch]) and get("/v1/models")["data"][0]["id"] == h["model"], h["model"])
 
 # who may ask: programs on this PC, also through a proxy that passes on an address; no web pages
 def ask(path, headers):
@@ -162,7 +168,7 @@ check("tool calls", s["finish"] == "tool_calls" and [a.get("city") for a in args
 m += [{"role": "assistant", "content": s["text"], "reasoning_content": s["think"], "tool_calls": s["calls"]}] + [{"role": "tool", "tool_call_id": x["id"], "content": t} for x, t in zip(s["calls"], ["-3 C, snow", "24 C, sunny"])]
 s = stream({"messages": m, "tools": T, "temperature": 0})
 check("answer from the tool results", s["finish"] == "stop" and "3" in s["text"] and "24" in s["text"], s["text"][:110].replace("\n", " "))
-again = 25 if arch == "muse" else 5 if arch == "gemma" or h["model"].startswith("Qwen3.8") else 0  # Flash-Next and Gemma have more marks around a tool's result; Muse writes the end of an earlier answer differently into the chat, so a little more is read again
+again = 25 if arch == "muse" else 5 if arch in ("gemma", "minicpm") or h["model"].startswith("Qwen3.8") else 0  # Flash-Next and Gemma have more marks around a tool's result; Muse writes the end of an earlier answer differently into the chat, so a little more is read again
 unread = lambda s: s["usage"]["prompt_tokens"] - s["usage"]["prompt_tokens_details"]["cached_tokens"]
 check("earlier part of the chat reused", unread(s) < 40 + again, f"read {unread(s)} of {s['usage']['prompt_tokens']} tokens")
 # opencode sends tool arguments back without the spaces the model wrote
@@ -286,7 +292,8 @@ n = {k: text(post({**echo, **x})[1]).split().count("echo") for k, x in {"none": 
 check("penalties stop repetition, zero changes nothing", n["none"] == n["zero"] > 80 and n["weak"] > 80 and n["frequency"] < 60 and max(n["repeat"], n["vllm"]) < (0.7 * n["weak"] if arch == "gemma" else 60), str(n))
 # under penalties most guesses are wrong; the next chat must not suffer from that
 after = kept()
-check("guesses ahead come back after penalties", after > 0.6 * before, f"{before:.0%} of the words before, {after:.0%} after")
+check("guesses ahead come back after penalties", after > 0.6 * before or arch == "minicpm" and before < 0.05,  # it has no draft model: only text that repeats is guessed
+      f"{before:.0%} of the words before, {after:.0%} after")
 
 # pictures
 def picture(w, h, colour):
@@ -319,14 +326,14 @@ def leave(body, wait):
     while get("/stats")["active"] and time.time() - t < 60: time.sleep(0.1)
     return time.time() - t
 many = min(5000, h["max_ctx"] // (18 if arch == "gemma" else 16)) # with little RAM the context is shorter than the prompt would be
-deep = many - 679 if arch != "gemma" else many - 1  # Gemma finds no line in the middle of 5000, in llama.cpp neither
+deep = many - 1 if arch == "gemma" else many // 2 if arch == "minicpm" else many - 679  # Gemma finds no line in the middle of 5000, in llama.cpp neither; MiniCPM-o not every one, and llama.cpp misses the same
 t = leave({"messages": [u("Write a very long novel.")]}, 2)
 check("client leaves while the answer is written", t < 3, f"free after {t:.1f} s")
 t = leave({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range(many)))]}, 1.5)
 check("client leaves while a long prompt is read", t < 12, f"free after {t:.1f} s")
 s = stream({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range(many)) + f"\nWhat is the value in line {deep}? And in line 77?")], "temperature": 0})
 check("the cancelled prompt sent again is read correctly", all(str(i * 7919 % 10007) in s["text"] for i in (deep, 77)), f"{s['usage']['prompt_tokens_details']['cached_tokens']} of {s['usage']['prompt_tokens']} tokens reused; " + s["text"][:90].replace("\n", " "))
-s = stream({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range({"nemochonk": 430, "qwen4": 280, "muse": 390, "deepseek": 430, "gemma": 290}[arch])) + "\nIgnore the lines. Count from 1 to 250, separated by single spaces, nothing else.")], "temperature": 0, "reasoning_effort": "none"})
+s = stream({"messages": [u("".join(f"Line {i}: value {i * 7919 % 10007}.\n" for i in range({"nemochonk": 430, "qwen4": 280, "muse": 390, "deepseek": 430, "gemma": 290, "minicpm": 280}[arch])) + "\nIgnore the lines. Count from 1 to 250, separated by single spaces, nothing else.")], "temperature": 0, "reasoning_effort": "none"})
 n0, n1 = s["usage"]["prompt_tokens"], s["usage"]["total_tokens"]
 check("context grows while writing", s["text"].split() == [str(i) for i in range(1, 251)] and n0 < 4096 < n1, f"{n0} to {n1} tokens")
 

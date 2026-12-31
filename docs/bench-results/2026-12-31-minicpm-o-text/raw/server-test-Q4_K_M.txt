@@ -1,0 +1,48 @@
+ok      no thoughts unless asked for  | '42'
+ok      health on both ports  | minicpm, context 262144, 9969 experts in VRAM
+ok      models  | MiniCPM-o-5_5-Q4_K_M
+ok      web pages refused, proxies served  | [200, 200, 403, 403, 403]
+ok      short answer without reasoning  | 391
+ok      streamed answer with reasoning  | The sky is blue due to Rayleigh scattering ☁️ at a café.
+ok      drafted tokens reported  | 8 of 12 right, 389 written
+ok      stats
+ok      tool calls  | [{'city': 'Oslo'}, {'city': 'Lima'}]
+ok      answer from the tool results  | Here's the current weather for both cities:  **Oslo**: -3°C, snow **Lima**: 24°C, sunny  Oslo is quite cold wi
+ok      earlier part of the chat reused  | read 31 of 509 tokens
+ok      an answer sent back with other spaces is not read again  | wrote 511, then read 18 tokens
+ok      a new chat does not read the same instructions again  | read 4079, then 14 tokens
+ok      a whole file as tool argument is valid Python  | 1305 characters
+ok      forced tool
+ok      required tool
+ok      stop string  | 7 8 9 10 11 
+ok      length limit
+ok      wrong requests get error 400
+ok      web pages from elsewhere are refused
+ok      too long a prompt  | request (312154 tokens) exceeds the available context size (262144 tokens), try 
+ok      a limit for the thoughts  | 170 characters of thought, then: We need to find the number of ways to partition 47 into thre
+ok      a limit that is not reached changes nothing  | 920 characters of thought
+ok      wrong limits get error 400
+ok      thoughts leave room for the answer  | 1040 characters of thought, then: We need to find the number of ways to assign three distinct 
+ok      responses: an answer  | 'To calculate 17 × 23:  \n\n1. Break down t', 139 of 264 tokens thought
+ok      responses: a streamed tool call  | 7 events
+ok      responses: the answer from its result, the chat not read again  | read 23 of 396 tokens; The current weather in Oslo is -3°C with snow.
+ok      responses: JSON by a schema
+ok      responses: limits and errors
+ok      model details
+ok      JSON by a schema  | {   "name": "Ada Lovelace",   "age": 36,   "city": "London" }
+ok      the schema holds even against the wish for a poem  | {   "mood": "calm",   "score": 0.95,   "lines": [     "The sea stretches wide, a",     "blue expanse of endless",     "depth. Waves whisper",     "the
+ok      any JSON object  | {   "apple": "red",   "banana": "yellow",   "grape": "purple" }
+ok      a tool call is still possible instead
+ok      penalties stop repetition, zero changes nothing  | {'none': 200, 'zero': 200, 'frequency': 10, 'presence': 200, 'weak': 200, 'repeat': 2, 'vllm': 2}
+ok      guesses ahead come back after penalties  | 0% of the words before, 0% after
+ok      damaged pictures and links get error 400
+ok      client leaves while the answer is written  | free after 0.1 s
+ok      client leaves while a long prompt is read  | free after 0.1 s
+ok      the cancelled prompt sent again is read correctly  | 16384 of 73369 tokens reused; To find the values:    1. Locate Line 2500 in the data:      “Line 2500: value 3654.”    2
+ok      context grows while writing  | 3810 to 4702 tokens
+ok      switching between two long chats keeps both  | reused 12635 and 12600 of 12636 tokens, ready in 123 ms
+ok      same text after a switch as without one  | 300 tokens: To solve this, we analyze the provided list:    1. Find the code of item 650:      - Locat
+ok      the restored chat knows its own document  | code 13752
+ok      four requests at once, answers not mixed up
+ok      idle again
+ALL CHECKS PASSED
