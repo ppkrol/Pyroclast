@@ -21,6 +21,8 @@ The first line was measured a few commits before the others; what changed in bet
 - **Gaps:** a player that keeps 0.2 s in hand would never have run out of sound within an answer.
 - **First sound:** counted from the end of the second after which the model decided to speak. Whoever talks to it waits longer: decisions come once a second, and the first second of speech begins with silence (up to 0.9 s of it when it starts with a word or two), so that the
   next one arrives in time. That is how the authors do it.
+- **The words come before the voice.** In three answers that begin with two or three words the voice began 1.15 to 1.29 s after them (Q4_K_M), and later on a word is heard one to two seconds after the second it was written in began, by the model's own ears
+  ([script](raw/words-and-voice.py)). The server sends both as soon as they are there; the page in `tools/duplex_live.py` keeps the words back until about the time they are heard.
 - **Where the time goes** with Q4_K_M: hearing 29 to 35 ms, reading 26 ms, up to 50 ms for the words, 105 ms for a second of speech. A picture (1280 x 720, seen as a whole in 64 tokens) takes 60 ms, and 35 ms more to read.
 - With pictures the second is read as a prompt. In passes of six tokens, the way a second of sound is read, Q8_0 needed 490 to 724 ms for that alone and 95 of 100 seconds took up to 1042 ms; as a prompt it is about 160 ms.
 - **Memory:** a conversation on the server holds 1.03 GiB of VRAM for as long as it lasts: 0.32 GiB for its context of 16,384 tokens, the rest for ears and eyes, with room for a frame of any shape. Without pictures it is 0.66 GiB (measured with `duplex`, Q4_K_M).

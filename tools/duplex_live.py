@@ -26,29 +26,49 @@ button,select,input{font:inherit;padding:.5rem .9rem;border-radius:.5rem;border:
 <small id="numbers">Speak English. Use headphones if it answers itself.</small><div id="log"></div>
 <script>
 const SERVER = "@@SERVER@@", FILE = @@FILE@@, $ = i => document.getElementById(i);
-let ws, mic, into, out, film, timer, end = 0, playing = [], line = null, times = [], gaps = 0;
+let ws, mic, into, out, film, timer, end = 0, playing = [], turn = null, turns = [], aloud = true, times = [], gaps = 0;
 const say = (t, c) => { const p = document.createElement("p"); p.textContent = t; if (c) p.className = c; $("log").append(p); p.scrollIntoView({block: "end"}); return p; };
 const state = (t, c) => { $("what").textContent = t; $("dot").className = c || ""; };
 const b64 = a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); };
-function quiet() { for (const n of playing) try { n.stop(); } catch {} playing = []; end = 0; }
-function hush() { if (!ws || ws.readyState !== 1) return; ws.send('{"type":"response.cancel"}'); quiet(); if (line) line.textContent += " \u2014 (interrupted)"; line = null; }
+function quiet() { for (const n of playing) try { n.stop(); } catch {} playing = []; end = 0; turns = []; turn = null; }
+function hush() { if (!ws || ws.readyState !== 1) return; ws.send('{"type":"response.cancel"}'); const l = turns.findLast(t => t.line)?.line; quiet(); if (l) l.textContent += " \u2014 (interrupted)"; }
+// The words of a second come before their sound, and the voice says them later still: measured with the model's own ears, from about 0.4 s after the
+// beginning of that second's sound to 1.4 s after it. So a word waits until then, and none is shown before the voice is heard. What is never said is not shown.
+const LATER = 0.4, PACE = 0.045;                       // and nobody says a letter faster than PACE
+function words(text) { turn ??= (turns.push({held: [], due: [], voice: 0, last: 0, over: false, line: null}), turns.at(-1)); turn.held.push({text, from: null}); }
+function timed(from, sound) {                         // the sound of a second is on its way: when its words are due
+  const t = turn; if (!t) return;
+  t.held.filter(h => h.from === null).reverse().forEach((h, i) => { h.from = from - i; });  // seconds with too few words had no sound of their own
+  if (!t.voice) { const i = sound.findIndex(x => Math.abs(x) > 0.02); if (i < 0) return; t.voice = from + i / 24000; }
+  for (const h of t.held) {
+    const all = h.text.match(/\s*\S+/g) ?? [h.text]; let n = 0;
+    for (const w of all) { const at = Math.max(t.last, t.voice, h.from + LATER + n / h.text.length); t.due.push([at, w]); t.last = at + w.length * PACE; n += w.length; }
+  }
+  t.held = [];
+}
+function show() {
+  const now = out ? out.currentTime - (out.outputLatency || 0) : 0;
+  for (const t of turns) while (t.due.length && t.due[0][0] <= now) { t.line ??= say(""); t.line.textContent += t.due.shift()[1]; }
+  turns = turns.filter(t => !t.over || t.due.length);
+}
+setInterval(show, 40);
 function play(text) {
   const b = Uint8Array.from(atob(text), c => c.charCodeAt(0)), f = new Float32Array(b.buffer), a = out.createBuffer(1, f.length, 24000), n = out.createBufferSource();
   a.copyToChannel(f, 0); n.buffer = a; n.connect(out.destination);
   const now = out.currentTime;
   if (end && now > end) gaps++;
   if (end < now) end = now + 0.2;                     // what is kept in hand against delays
-  n.start(end); end += a.duration; playing.push(n); n.onended = () => { playing = playing.filter(x => x !== n); };
+  timed(end, f); n.start(end); end += a.duration; playing.push(n); n.onended = () => { playing = playing.filter(x => x !== n); };
 }
 function told(t) {
   const e = JSON.parse(t.data);
-  if (e.type === "session.created") { state("listening", "hear"); say("connected" + (e.speech ? "" : " (no voice: start the server with --voice on)"), "off"); return; }
+  if (e.type === "session.created") { aloud = e.speech; state("listening", "hear"); say("connected" + (e.speech ? "" : " (no voice: start the server with --voice on)"), "off"); return; }
   if (e.type === "session.closed") { say("closed: " + e.reason + (e.diagnostic ? " \u2014 " + e.diagnostic.message : ""), "off"); return; }
   if (e.reason === "cancelled") return;
-  if (e.kind === "text") { line ??= say(""); line.textContent += e.text; }
+  if (e.kind === "text") words(e.text);
   if (e.kind === "audio") play(e.audio);
   if (e.kind === "listen") { state("listening", "hear"); if (!playing.length) end = 0; }
-  if (e.type === "response.done") { state("speaking", "speak"); if (e.end_of_turn) { line = null; const at = end; setTimeout(() => { if (end === at) end = 0; }, Math.max(0, (end - out.currentTime) * 1000)); } }
+  if (e.type === "response.done") { state("speaking", "speak"); if (e.end_of_turn || !aloud) { if (turn) { const t = turn; for (const h of t.held) t.due.push([t.last, h.text]); t.held = []; for (const d of t.due) d[0] = Math.min(d[0], end); if (e.end_of_turn) { t.over = true; turn = null; } } } if (e.end_of_turn) { const at = end; setTimeout(() => { if (end === at) end = 0; }, Math.max(0, (end - out.currentTime) * 1000)); } }
   if (e.metrics && e.unit_index !== undefined && (e.kind === "listen" || e.type === "response.done")) {
     times.push(e.metrics.wall_clock_ms); const s = [...times].sort((a, b) => a - b);
     $("numbers").textContent = `${times.length} s \u00b7 last second ${e.metrics.wall_clock_ms.toFixed(0)} ms, 95% within ${s[Math.floor(s.length * .95)].toFixed(0)} ms, worst ${s.at(-1).toFixed(0)} ms \u00b7 ${gaps} gaps \u00b7 chance of speaking ${e.metrics.p_speak.toFixed(2)} \u00b7 ${e.metrics.kv_cache_length} tokens`;
@@ -85,7 +105,7 @@ async function start() {
 function stop() {
   if (ws) { if (ws.readyState === 1) ws.send('{"type":"session.close"}'); const w = ws; ws = null; setTimeout(() => w.close(), 300); }
   quiet(); for (const s of [mic, film]) s?.getTracks().forEach(t => t.stop()); mic = film = null; $("film").hidden = true; into?.close().catch(() => {}); into = null;
-  line = null; state("not connected"); $("go").disabled = false; $("go").textContent = "Start"; $("go").className = ""; $("hush").disabled = true; $("see").disabled = $("system").disabled = false; $("level").firstChild.style.width = 0;
+  state("not connected"); $("go").disabled = false; $("go").textContent = "Start"; $("go").className = ""; $("hush").disabled = true; $("see").disabled = $("system").disabled = false; $("level").firstChild.style.width = 0;
 }
 $("go").onclick = () => ws ? stop() : start(); $("hush").onclick = hush;
 addEventListener("keydown", e => { if (e.code === "Space" && ws && e.target.tagName !== "INPUT") { e.preventDefault(); hush(); } });

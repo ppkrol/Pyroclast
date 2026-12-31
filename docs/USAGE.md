@@ -367,7 +367,7 @@ Polish, come out as babble.
 
 <a id="live-conversations"></a>
 **Live conversations** (MiniCPM-o 5.5, with `--voice on` and one slot): a WebSocket at `/v1/realtime`, over which it listens and speaks at the same time. You can interrupt it by speaking, and it may speak up by itself, for instance when something
-appears in a picture. To try it with a microphone: start the server, then `python tools/duplex_live.py`; it opens a page. The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
+appears in a picture. To try it with a microphone: start the server, then `python tools/duplex_live.py`; it opens a page, which shows the words about when they are heard (the server sends them a second or two earlier). The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
 
 | From the program | |
 | --- | --- |
