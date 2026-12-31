@@ -129,33 +129,6 @@ impl<'a> Loader<'a> {
     }
 }
 
-/// 256 weights in Q8_0 as Q4_0, rounded as ggml does it: the largest of 32 becomes -8. Only for draft models, which decide nothing about the text.
-fn to_four(b: &[u8]) -> [u8; 144] {
-    let mut o = [0; 144];
-    for (x, o) in b.chunks_exact(34).zip(o.chunks_exact_mut(18)) {
-        let most = x[2..].iter().map(|&q| q as i8 as f32).fold(0f32, |m, q| if q.abs() > m.abs() { q } else { m });
-        let (each, scale) = (most / -8.0, crate::gguf::f16_to_f32(u16::from_le_bytes([x[0], x[1]])));
-        o[..2].copy_from_slice(&crate::gguf::f32_to_f16(scale * each).to_le_bytes());
-        let four = |q: u8| if each == 0.0 { 8 } else { ((q as i8 as f32 / each + 8.5) as u8).min(15) };
-        for i in 0..16 { o[2 + i] = four(x[2 + i]) | four(x[18 + i]) << 4; }
-    }
-    o
-}
-#[test] fn eight_bits_become_four() {
-    let mut seed = 7u32;
-    let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
-    for _ in 0..200 {
-        let b = mixed::made_up(Q8_0, &mut next);
-        let (want, got) = (kq::values(Q8_0, &b), kq::values(Q4_0, &to_four(&b)));
-        for (w, g) in want.chunks(32).zip(got.chunks(32)) {
-            let most = w.iter().fold(0f32, |m, x| m.max(x.abs()));
-            // half a step, or a whole one at the far end, which has no +8
-            assert!(w.iter().zip(g).all(|(a, b)| (a - b).abs() <= most / 8.0 * 1.01 + 1e-9));
-        }
-    }
-    assert!(kq::values(Q4_0, &to_four(&[0; 272])).iter().all(|&x| x == 0.0));
-}
-
 /// Reads one job's rows and puts them in order at `stage`.
 fn arrange(g: &Gguf, j: &Job, bufs: &mut [Aligned], stage: *mut u8) -> Result<(), String> {
     let (k, ty, first) = (j.to.k, j.to.ty, j.t0 * 128);
@@ -174,7 +147,7 @@ fn arrange(g: &Gguf, j: &Job, bufs: &mut [Aligned], stage: *mut u8) -> Result<()
             if j.to.mix {
                 let p = mixed::places(ty, rows * k);
                 let to = std::array::from_fn(|i| unsafe { stage.add(p[i]) });
-                for (q, x) in d.chunks_exact(t.bytes_of(256)).enumerate() { let less; let x = if t.ty == ty { x } else { less = to_four(x); &less }; unsafe { mixed::store(ty, &mixed::read(ty, x), to, block_at(k / 8, r, q), |c| block_at(k, r, q * 8 + c)) }; }
+                for (q, x) in d.chunks_exact(t.bytes_of(256)).enumerate() { unsafe { mixed::store(ty, &mixed::read(ty, x), to, block_at(k / 8, r, q), |c| block_at(k, r, q * 8 + c)) }; }
             } else if ty == Q8_0 {
                 for (c, x) in d.chunks_exact(34).enumerate() {
                     let b = block_at(k, r, c);
