@@ -1,0 +1,4 @@
+forgotten: the first 31 seconds, 576 tokens
+context slides, state stays: 60 seconds, decisions the same 60, chance off by 0.0007 at most; best token the same 158 of 158; KL of the 8 best mean 0.0032, worst 0.159
+the last seconds read again  : 60 seconds, decisions the same 60, chance off by 0.0231 at most; best token the same 157 of 158; KL of the 8 best mean 0.0073, worst 0.416
+before that (two runs)      : 104 seconds, decisions the same 104, chance off by 0.0032 at most; best token the same 263 of 263; KL of the 8 best mean 0.0000, worst 0.002

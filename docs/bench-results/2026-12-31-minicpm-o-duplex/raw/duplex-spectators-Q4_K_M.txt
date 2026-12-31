@@ -1,0 +1,33 @@
+  picture reader in RAM (1.0 GiB)
+  1 listen 0.0000   162 tokens | hear  32 see  62 read  87 write   1 say   0 = 181 ms |  0  0 ""
+  2 listen 0.0000   249 tokens | hear  36 see  66 read  76 write   1 say   0 = 179 ms |  0  0 ""
+  3 listen 0.0002   336 tokens | hear  29 see  59 read  67 write   1 say   0 = 155 ms |  0  0 ""
+  4 listen 0.0000   423 tokens | hear  29 see  59 read  67 write   1 say   0 = 155 ms |  0  0 ""
+  5 listen 0.0001   510 tokens | hear  29 see  59 read  65 write   1 say   0 = 153 ms |  0  0 ""
+  6 listen 0.0043   597 tokens | hear  29 see  59 read  61 write   1 say   0 = 149 ms |  0  0 ""
+  7 listen 0.0002   684 tokens | hear  29 see  59 read  62 write   1 say   0 = 151 ms |  0  0 ""
+  8 speak  0.9976   775 tokens | hear  29 see  60 read  61 write  25 say  17 = 193 ms |  3  5 " There are seven"
+  9 speak  1.0000   867 tokens | hear  30 see  60 read  61 write  31 say 104 = 285 ms |  4 25 " spectators in total."
+ 10 speak  1.0000   956 tokens | hear  29 see  59 read  61 write  12 say 119 = 280 ms |  1 21 "" .
+ 11 listen 0.0194  1043 tokens | hear  29 see  59 read  61 write   1 say   0 = 150 ms |  0  0 ""
+ 12 listen 0.0142  1130 tokens | hear  31 see  59 read  59 write   1 say   0 = 150 ms |  0  0 ""
+ 13 speak  0.2888  1221 tokens | hear  29 see  59 read  60 write  24 say  47 = 219 ms |  3  7 " Now the camera"
+ 14 speak  1.0000  1313 tokens | hear  29 see  59 read  60 write  31 say 103 = 281 ms |  4 25 " view flips to show"
+ 15 speak  1.0000  1404 tokens | hear  29 see  59 read  60 write  24 say 104 = 277 ms |  3 25 " the audience directly"
+ 16 speak  1.0000  1496 tokens | hear  29 see  60 read  59 write  31 say 105 = 283 ms |  4 25 " again, and there"
+ 17 speak  1.0000  1587 tokens | hear  30 see  59 read  59 write  24 say 105 = 277 ms |  3 25 " are still seven"
+ 18 speak  1.0000  1677 tokens | hear  30 see  59 read  59 write  17 say 105 = 270 ms |  2 25 " spectators."
+ 19 speak  1.0000  1766 tokens | hear  30 see  59 read  59 write  11 say  65 = 223 ms |  1 12 "" .
+ 20 listen 0.0000  1853 tokens | hear  30 see  60 read  63 write   1 say   0 = 154 ms |  0  0 ""
+ 21 listen 0.1754  1940 tokens | hear  31 see  60 read  58 write   1 say   0 = 150 ms |  0  0 ""
+ 22 speak  0.9978  2031 tokens | hear  29 see  59 read  58 write  24 say  18 = 188 ms |  3  5 " The camera view"
+ 23 speak  1.0000  2124 tokens | hear  30 see  60 read  61 write  36 say 105 = 291 ms |  5 25 " flips to show the audience"
+ 24 speak  1.0000  2214 tokens | hear  30 see  60 read  63 write  18 say 105 = 276 ms |  2 25 " directly once"
+ 25 speak  1.0000  2306 tokens | hear  30 see  59 read  59 write  29 say 105 = 283 ms |  4 25 " more, and there"
+ 26 speak  1.0000  2397 tokens | hear  29 see  59 read  59 write  23 say 105 = 275 ms |  3 25 " are still seven"
+ 27 speak  1.0000  2487 tokens | hear  29 see  59 read  60 write  18 say 105 = 270 ms |  2 25 " spectators."
+ 28 speak  1.0000  2576 tokens | hear  29 see  59 read  60 write  12 say  47 = 207 ms |  1  6 "" .
+ 29 listen 0.0000  2663 tokens | hear  30 see  59 read  60 write   1 say   0 = 149 ms |  0  0 ""
+ 30 listen 0.0000  2750 tokens | hear  29 see  61 read  62 write   1 say   0 = 152 ms |  0  0 ""
+ 31 listen 0.0000  2837 tokens | hear  29 see  60 read  61 write   1 say   0 = 151 ms |  0  0 ""
+31 seconds: 193 ms each (half of them), 285 (95 of 100), 291 at most

@@ -1,0 +1,16 @@
+capital.wav: 100% alike, 12.1 s
+  said : The capital of France is Paris. It is famous for its art, fashion, culture, and landmarks like the Eiffel Tower and the Louvre Museum.
+  heard: The capital of France is Paris. It is famous for its art, fashion, culture and landmarks like the Eiffel Tower and the Louvre Museum.
+story.wav: 100% alike, 45.0 s
+  said : Once upon a time, there was an old lighthouse keeper named Thomas who lived on a rocky island far out at sea. He had lived there for over thirty years, keeping the great beacon light burning through stormy nights and foggy mornings. His only companion was a scruffy golden retriever named Barnaby, who had found his way to the lighthouse one winter day after being washed ashore during a terrible gale. Thomas took him in, fed him warm soup, and since then, the two had been inseparable. Every morning, Thomas would wake up before sunrise, light the oil lamp in the tower, and Barnaby would trot beside him as they walked along the cliff paths to check the surrounding waters.
+  heard: Once upon a time, there was an old lighthouse keeper named Thomas who lived on a rocky island far out at sea. He had lived there for over thirty years, keeping the great beacon light burning through stormy nights and foggy mornings. His only companion was a scruffy golden retriever named Barnaby, who had found his way to the lighthouse one winter day after being washed ashore during a terrible gale. Thomas took him in, fed him warm soup, and since then, the two had been inseparable. Every morning, Thomas would wake up before sunrise, light the oil lamp in the tower, and Barnaby would trot beside him as they walked along the cliff paths to check the surrounding waters.
+count.wav: 100% alike, 20.2 s
+  said : Sure, counting from one to twenty. One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty.
+  heard: Sure, counting from one to twenty: one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty.
+weather.wav: 100% alike, 6.4 s
+  said : A grey sky can definitely change your plans. Are you worried it might rain, or are you just hoping for a bit of sunshine?
+  heard: A Grey sky can definitely change your plans. Are you worried it might rain or are you just hoping for a bit of sunshine?
+stop.wav: 100% alike, 7.0 s
+  said : It's fifty-six. I can also break it down into seven groups of eight if you want to see the math step by step.
+  heard: It's fifty six. I can also break it down into seven groups of eight if you want to see the math step by step.
+all: 218 words, 90.8 s, 100.0% alike

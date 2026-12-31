@@ -1,0 +1,4 @@
+begins after 4 ms
+600 seconds heard, 182 s spoken; each took 177 ms (p95 344, p99 368, max 377); 100.0% within a second
+the answer to a second is there 178 ms after it (p95 350, max 384); first sound of 44 answers: 330 ms after the second that called for it (max 355); 0 gaps []
+ended: client_closed

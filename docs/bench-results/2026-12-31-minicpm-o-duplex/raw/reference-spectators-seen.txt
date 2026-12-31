@@ -1,0 +1,31 @@
+--- Chunk 1/31 --- frame_id=1 | n_past=109 | <|listen|>
+--- Chunk 2/31 --- frame_id=2 | n_past=140 | <|listen|>
+--- Chunk 3/31 --- frame_id=3 | n_past=171 | <|listen|>
+--- Chunk 4/31 --- frame_id=4 | n_past=202 | <|listen|>
+--- Chunk 5/31 --- frame_id=5 | n_past=233 | <|listen|>
+--- Chunk 6/31 --- frame_id=6 | n_past=264 | <|listen|>
+--- Chunk 7/31 --- frame_id=7 | n_past=295 | <|listen|>
+--- Chunk 8/31 --- frame_id=8 | n_past=330 | <|speak|> " There are seven"
+--- Chunk 9/31 --- frame_id=9 | n_past=366 | <|speak|> " spectators in total."
+--- Chunk 10/31 --- frame_id=10 | n_past=399 | <|speak|> ""
+--- Chunk 11/31 --- frame_id=11 | n_past=430 | <|listen|>
+--- Chunk 12/31 --- frame_id=12 | n_past=461 | <|listen|>
+--- Chunk 13/31 --- frame_id=13 | n_past=496 | <|speak|> " Now the camera"
+--- Chunk 14/31 --- frame_id=14 | n_past=532 | <|speak|> " view flips to show"
+--- Chunk 15/31 --- frame_id=15 | n_past=567 | <|speak|> " the audience directly"
+--- Chunk 16/31 --- frame_id=16 | n_past=603 | <|speak|> " again, and there"
+--- Chunk 17/31 --- frame_id=17 | n_past=638 | <|speak|> " are still seven"
+--- Chunk 18/31 --- frame_id=18 | n_past=672 | <|speak|> " spectators."
+--- Chunk 19/31 --- frame_id=19 | n_past=705 | <|speak|> ""
+--- Chunk 20/31 --- frame_id=20 | n_past=736 | <|listen|>
+--- Chunk 21/31 --- frame_id=21 | n_past=767 | <|listen|>
+--- Chunk 22/31 --- frame_id=22 | n_past=802 | <|speak|> " The camera view"
+--- Chunk 23/31 --- frame_id=23 | n_past=839 | <|speak|> " flips to show the audience"
+--- Chunk 24/31 --- frame_id=24 | n_past=873 | <|speak|> " directly once"
+--- Chunk 25/31 --- frame_id=25 | n_past=909 | <|speak|> " more, and there"
+--- Chunk 26/31 --- frame_id=26 | n_past=944 | <|speak|> " are still seven"
+--- Chunk 27/31 --- frame_id=27 | n_past=978 | <|speak|> " spectators."
+--- Chunk 28/31 --- frame_id=28 | n_past=1011 | <|speak|> ""
+--- Chunk 29/31 --- frame_id=29 | n_past=1042 | <|listen|>
+--- Chunk 30/31 --- frame_id=30 | n_past=1073 | <|listen|>
+--- Chunk 31/31 --- frame_id=31 | n_past=1104 | <|listen|>

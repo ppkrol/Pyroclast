@@ -1,0 +1,24 @@
+== question
+21 seconds: the same side of 0.3 in 21, greatest difference of the chance 0.0014; close ones (second, reference, ours): []
+best token the same in 80 of 83 steps; KL over the 8 best: mean 0.00704, worst 0.0714
+n_past ref [95, 112, 129] | sound tokens per second: ref [16, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25] ours [16, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25]
+== talk
+41 seconds: the same side of 0.3 in 41, greatest difference of the chance 0.3311; close ones (second, reference, ours): [(1, 0.0086, 0.0142), (2, 0.0053, 0.054), (8, 0.7343, 0.4032), (26, 0.0836, 0.0802)]
+best token the same in 136 of 138 steps; KL over the 8 best: mean 0.01768, worst 0.2490
+n_past ref [95, 112, 129] | sound tokens per second: ref [7, 25, 14, 20, 25, 25, 25, 25, 25, 22, 14, 25, 24, 0, 25, 25, 25, 25, 25, 25, 25, 7] ours [7, 25, 16, 20, 25, 25, 25, 25, 25, 21, 14, 25, 24, 0, 25, 25, 25, 25, 25, 25, 25, 10]
+== barge-en
+33 seconds: the same side of 0.3 in 33, greatest difference of the chance 0.0018; close ones (second, reference, ours): []
+best token the same in 87 of 91 steps; KL over the 8 best: mean 0.00523, worst 0.0962
+n_past ref [95, 112, 129] | sound tokens per second: ref [7, 25, 25, 25, 25, 25, 25, 25, 25, 25, 7, 2, 25, 24] ours [7, 25, 25, 25, 25, 25, 25, 25, 25, 25, 7, 2, 25, 22]
+== count
+24 seconds: the same side of 0.3 in 24, greatest difference of the chance 0.0008; close ones (second, reference, ours): []
+best token the same in 86 of 86 steps; KL over the 8 best: mean 0.00289, worst 0.0406
+n_past ref [95, 112, 129] | sound tokens per second: ref [0, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 17] ours [0, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 12]
+== spectators-seen, a picture every second (read as a prompt)
+31 seconds: the same side of 0.3 in 30, greatest difference of the chance 0.2951; close ones (second, reference, ours): [(11, 0.004, 0.0194), (12, 0.0124, 0.0142), (13, 0.5839, 0.2888), (21, 0.1282, 0.1754)]
+best token the same in 93 of 96 steps; KL over the 8 best: mean 0.00854, worst 0.1880
+n_past ref [109, 140, 171] | sound tokens per second: ref [5, 25, 21, 7, 25, 25, 25, 25, 25, 12, 5, 25, 25, 25, 25, 25, 8] ours [5, 25, 21, 7, 25, 25, 25, 25, 25, 12, 5, 25, 25, 25, 25, 25, 6]
+== the same, read in passes of six tokens
+31 seconds: the same side of 0.3 in 31, greatest difference of the chance 0.2296; close ones (second, reference, ours): [(12, 0.0124, 0.0186), (13, 0.5839, 0.3542), (21, 0.1282, 0.1884)]
+best token the same in 94 of 96 steps; KL over the 8 best: mean 0.00747, worst 0.1627
+n_past ref [109, 140, 171] | sound tokens per second: ref [5, 25, 21, 7, 25, 25, 25, 25, 25, 12, 5, 25, 25, 25, 25, 25, 8] ours [5, 25, 22, 9, 25, 25, 25, 25, 25, 9, 5, 25, 25, 25, 25, 25, 8]
