@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """A page to talk to MiniCPM-o with a microphone, to try live conversations out. It is served from this PC only.
 
-    python tools/duplex_live.py [--server 127.0.0.1:8083] [--port 8084]
+    python tools/duplex_live.py [--server 127.0.0.1:8083] [--port 8084] [--play FILE.wav]
 
 Start the server first (serve --voice on). The browser takes the loudspeaker's echo out of what the microphone hears; headphones do it better.
+--play: this recording is heard instead of the microphone, for a test without one.
 Only the standard library."""
 import argparse, http.server, webbrowser
 
@@ -24,7 +25,7 @@ button,select,input{font:inherit;padding:.5rem .9rem;border-radius:.5rem;border:
 <video id="film" muted playsinline hidden></video>
 <small id="numbers">Speak English. Use headphones if it answers itself.</small><div id="log"></div>
 <script>
-const SERVER = "@@SERVER@@", $ = i => document.getElementById(i);
+const SERVER = "@@SERVER@@", FILE = @@FILE@@, $ = i => document.getElementById(i);
 let ws, mic, into, out, film, timer, end = 0, playing = [], line = null, times = [], gaps = 0;
 const say = (t, c) => { const p = document.createElement("p"); p.textContent = t; if (c) p.className = c; $("log").append(p); p.scrollIntoView({block: "end"}); return p; };
 const state = (t, c) => { $("what").textContent = t; $("dot").className = c || ""; };
@@ -56,7 +57,8 @@ function told(t) {
 async function start() {
   times = []; gaps = 0; $("go").disabled = true;
   try {
-    mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
+    if (FILE) { const c = new AudioContext(), d = c.createMediaStreamDestination(), n = c.createBufferSource(); n.buffer = await c.decodeAudioData(await (await fetch("/play.wav")).arrayBuffer()); n.connect(d); mic = d.stream; await c.resume(); setTimeout(() => n.start(), 1500); }
+    else mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
     const see = $("see").value;
     if (see) { film = see === "camera" ? await navigator.mediaDevices.getUserMedia({video: {width: 640}}) : await navigator.mediaDevices.getDisplayMedia({video: true}); const v = $("film"); v.srcObject = film; v.hidden = false; await v.play(); }
     into = new AudioContext({sampleRate: 16000}); out = new AudioContext({sampleRate: 24000}); await out.resume();
@@ -91,15 +93,16 @@ addEventListener("keydown", e => { if (e.code === "Space" && ws && e.target.tagN
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--server", default="127.0.0.1:8083"); a.add_argument("--port", type=int, default=8084); a.add_argument("--no-browser", action="store_true")
+    a.add_argument("--server", default="127.0.0.1:8083"); a.add_argument("--port", type=int, default=8084); a.add_argument("--no-browser", action="store_true"); a.add_argument("--play")
     a = a.parse_args()
     if not all(c.isalnum() or c in ".:-[]" for c in a.server): raise SystemExit("--server HOST:PORT")
-    page = PAGE.replace("@@SERVER@@", a.server).encode()
+    page = PAGE.replace("@@SERVER@@", a.server).replace("@@FILE@@", "true" if a.play else "false").encode()
+    files = {"/": ("text/html; charset=utf-8", page)} | ({"/play.wav": ("audio/wav", open(a.play, "rb").read())} if a.play else {})
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            ok = self.path == "/"
-            self.send_response(200 if ok else 404); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(page) if ok else 0)); self.send_header("Cache-Control", "no-store"); self.end_headers()
-            if ok: self.wfile.write(page)
+            kind, body = files.get(self.path, ("text/plain", b""))
+            self.send_response(200 if body else 404); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.end_headers()
+            self.wfile.write(body)
         def log_message(self, *_): pass
     s = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), H)
     url = f"http://localhost:{a.port}/"

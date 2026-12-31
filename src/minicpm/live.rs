@@ -1,6 +1,6 @@
 // A live conversation in the engine: passes that hear and see, and a context that lets go of its oldest seconds. Included by mod.rs after graph.rs.
-// What was heard or seen takes the place of words in passes of up to six tokens, the same ones that write an answer: a second brings only 16
-// tokens or so, and to read them as a prompt costs more (the experts change places before and after).
+// What was heard or seen takes the place of words. A second of sound is read in passes of up to six tokens, the same ones that write an answer: it brings only 16
+// tokens or so, and to read them as a prompt costs more. With a picture there are 85, and a prompt is the faster way, above all if many experts are not in VRAM.
 use super::ears::{Ears, Line};
 
 /// Passes that may be on their way while the next ones are queued. Their words have to fit into the smallest chunk.
@@ -68,6 +68,11 @@ impl crate::run::Live for Engine {
         let stands = ids.iter().filter(|&&t| word(t) != t).count();
         let ok = n > 0 && pos0 + n <= h.positions && seen.iter().map(|x| x.1.len()).sum::<usize>() == (stands - marks.len().min(stands)) * H && marks.iter().all(|m| m.0 < n && word(ids[m.0]) != ids[m.0] && word(m.1) == m.1) && seen.iter().all(|x| x.1.len() % H == 0 && x.0 + x.1.len() / H <= n && ids[x.0..x.0 + x.1.len() / H].iter().all(|&t| word(t) != t));
         if !ok { self.near.hearing = Some(h); return Err(format!("{n} tokens do not fit behind {pos0}, or something is missing that was heard or seen")); }
+        if n >= prompt_from() && n <= PAPERS * VT && scores {
+            let (r, to) = (self.live_prompt(&mut h, ids, seen, marks), h.scores);
+            self.near.hearing = Some(h);
+            return r.map(|_| unsafe { std::slice::from_raw_parts(to as *const f32, VOCAB) });
+        }
         let mut at = 0;
         while at < n {
             if h.sent - h.over == PAPERS as u64 { self.main.sync(); h.over = h.sent; }
@@ -154,7 +159,33 @@ impl crate::run::Live for Engine {
         }
     }
 }
+/// So many tokens are read as a prompt.
+fn prompt_from() -> usize { static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *N.get_or_init(|| std::env::var("PYROCLAST_LIVE_PROMPT").ok().and_then(|x| x.parse().ok()).unwrap_or(40)) }
 impl Engine {
+    /// The same as `live_read`, as a prompt.
+    fn live_prompt(&mut self, h: &mut Hearing, ids: &[u32], seen: &[(usize, &[f32])], marks: &[(usize, u32)]) -> Result<(), String> {
+        self.wait_service();
+        self.finish_swap();
+        self.main.sync();
+        self.service(false);
+        self.near.instead = seen.iter().map(|&(first, v)| {
+            let to = unsafe { h.embeds.add(first * H) };
+            unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), to, v.len()) };
+            (first, p(to), v.len() / H)
+        }).collect();
+        (self.near.marks, self.near.from) = (marks.to_vec(), Some(h.cursor));
+        let (to, mut fine) = (h.scores, true);
+        self.prefill(ids, Some((ids.len() - 1, &mut |l: &[f32]| { fine = l.iter().all(|x| x.is_finite()); unsafe { std::ptr::copy_nonoverlapping(l.as_ptr(), to, VOCAB) }; })));
+        self.near.instead.clear();
+        self.near.marks.clear();
+        self.near.from = None;
+        for &t in ids { h.cursor.step(t); }
+        self.near.within = h.cursor.within();
+        h.over = h.sent;
+        self.service(true);
+        if !fine { return Err("the graphics card returned something that is no number".into()); }
+        Ok(())
+    }
     /// The keys and values of every position, of all layers, as they lie in the context: for a check.
     fn live_context(&self) -> Vec<Vec<u8>> {
         let len = self.tokens.len();

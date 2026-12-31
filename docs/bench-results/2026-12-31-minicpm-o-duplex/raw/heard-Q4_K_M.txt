@@ -1,0 +1,16 @@
+capital.wav: 100% alike, 12.4 s
+  said : The capital of France is Paris. It is famous for its art, fashion, culture, and iconic landmarks like the Eiffel Tower and the Louvre Museum.
+  heard: The capital of France is Paris. It is famous for its art, fashion, culture, and iconic landmarks like the Eiffel Tower and the Louvre Museum.
+story.wav: 94% alike, 45.0 s
+  said : On a jagged cliff overlooking the churning gray sea, there stood an old lighthouse named Starlight Point. For thirty years, a quiet man named Elias had lived there, keeping the great light burning through every storm and foggy night. He was a solitary soul, content with the rhythm of the waves and the turning of the lens, but his true companion was a scruffy golden retriever named Barnaby. Barnaby had arrived ten years prior, a shivering pup washed up on the rocks after a terrible gale. Elias had nursed him back to health, and ever since, the dog had been his shadow. Every morning, Elias would wind the clockwork mechanism of the lantern while Barnaby rested his chin on the stone sill, watching the horizon for ships. They shared simple meals of stew
+  heard: On the jagged cliff overlooking the churning grey sea, there stood an old lighthouse named Starlight Point. For thirty years, a quiet man named Elias had lived there, keeping the great light burning through every storm and foggy night. He was a solitary soul, content with the rhythm of the waves and the turning of the lens, but his true companion was a scruffy golden retriever named Barnaby. Barnaby had arrived ten years prior, a shivering pup washed up on the rocks after a terrible gale. Elias had nursed him back to health, and ever since, the dog had been his shadow. Every morning, Elias would wind the clockwork mechanism of the lantern, while Barnaby rested his chin on the stone sill, watching the horizon for ships. They shared simple meals and long silences, bound by a loyalty that needed no words.
+count.wav: 100% alike, 14.9 s
+  said : Sure, counting slowly from one to twenty. One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty.
+  heard: Sure, counting slowly from one to twenty: One, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen, nineteen, twenty.
+weather.wav: 100% alike, 5.9 s
+  said : Grey skies can definitely make a walk feel less inviting, but they don’t always mean rain.
+  heard: Grey Skies can definitely make a walk feel less inviting, but they don't always mean rain.
+stop.wav: 100% alike, 7.2 s
+  said : Seven times eight is fifty-six. That's a pretty standard multiplication fact, so it should be easy to remember.
+  heard: Seven times eight is fifty six. That's a pretty standard multiplication fact, so it should be easy to remember.
+all: 220 words, 85.4 s, 96.3% alike

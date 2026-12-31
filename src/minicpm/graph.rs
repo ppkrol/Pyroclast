@@ -98,7 +98,8 @@ batch_kernels! { d_mul_2048 d_mul_4096 d_head d_mulq_4096 d_mulk_2048 d_mulk_409
 struct Mini { words: Kernel, d_gdn: Kernel, p_gdn_norm: Kernel, d_next: Kernel, p_next: Kernel, d_next_moe: Kernel, p_next_moe: Kernel, d_ready: Kernel, p_ready: Kernel, d_attend: Kernel, p_attend: Kernel, d_gated: Kernel, p_gated: Kernel }
 /// The kernels of this model alone. Nothing here is read from a table on the drive.
 struct Near { k: Mini, /// a live conversation (live.rs), and for its next pass: from which row on something else stands than a word, where it lies in RAM, and how many rows
-    hearing: Option<Hearing>, instead: Vec<(usize, Ptr, usize)>, /// the last token was a picture's
+    hearing: Option<Hearing>, instead: Vec<(usize, Ptr, usize)>, /// for its next prompt: words that stand for stand-ins, and where the first token stands in time
+    marks: Vec<(usize, u32)>, from: Option<Cursor>, /// the last token was a picture's
     within: bool }
 impl Near {
     fn new(_: &Model, _: usize) -> Near {
@@ -106,7 +107,7 @@ impl Near {
         let k = |n: &str| m.get(n);
         let k = Mini { words: k("m_words"), d_gdn: k("d_gdn"), p_gdn_norm: k("p_gdn_norm"), d_next: k("d_next"), p_next: k("p_next"), d_next_moe: k("d_next_moe"), p_next_moe: k("p_next_moe"), d_ready: k("d_ready"), p_ready: k("p_ready"), d_attend: k("d_attend"), p_attend: k("p_attend"), d_gated: k("d_gated"), p_gated: k("p_gated") };
         std::mem::forget(m);
-        Near { k, hearing: None, instead: vec![], within: false }
+        Near { k, hearing: None, instead: vec![], marks: vec![], from: None, within: false }
     }
 }
 
@@ -178,8 +179,8 @@ impl Engine {
     /// The positions of the chunk `ids`, if there are pictures in it.
     fn place_tokens(&mut self, ids: &[u32]) {
         if !ids.iter().any(|t| t >> 31 == 1) && self.tokens.last().is_none_or(|t| t >> 31 == 0) { return; } // `placed.2` holds from the last picture on
-        let (pos, mut c) = (self.tokens.len(), Cursor::default());
-        for &t in &self.tokens { c.step(t); }
+        let (pos, mut c) = (self.tokens.len(), self.near.from.unwrap_or_default());
+        if self.near.from.is_none() { for &t in &self.tokens { c.step(t); } }
         let v: Vec<[u32; 2]> = ids.iter().map(|&t| c.step(t)).collect();
         self.main.copy_h2d(self.sc.place, v.as_ptr() as _, v.len() * 8);
         self.main.sync();
@@ -245,6 +246,11 @@ impl Engine {
     }
     /// The states with the current one first: kernels count round RING of them, the engine may have fewer.
     fn states_from_here(&self) -> [Ptr; RING] { std::array::from_fn(|j| self.state[(self.ring + j) % self.states]) }
+    /// A live conversation: what was heard or seen takes its places among the words.
+    fn not_words(&self) {
+        #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
+        for &(row, from, n) in &self.near.instead { self.main.launch(self.k.d_copy, (groups(n * H * 4, 4096), 1), 256, &Cp { dst: self.sc.h + (row * H * 4) as Ptr, src: from }); }
+    }
     /// The 40 layers for `n` tokens; their final hidden states, the input of the output matrix, land in sc.xa.
     fn graph(&self, ids: Ptr, pos: usize, n: usize, rows: Option<&Rows>) {
         debug_assert!(rows.is_none(), "see `shares`");
@@ -255,10 +261,7 @@ impl Engine {
         let spans = cut(&[(0, n, pos, 0)]);
         self.stamp("between passes");
         s.launch(mk.words, (tn, 1), (H / 32) as u32, &WordA { table: m.words, ids, h: sc.h });
-        for &(row, from, n) in &self.near.instead {
-            #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
-            s.launch(k.d_copy, (groups(n * H * 4, 4096), 1), 256, &Cp { dst: sc.h + (row * H * 4) as Ptr, src: from });
-        }
+        self.not_words();
         self.next(mk.d_next, 0, n, NextA { w: m.blocks[0].norm, x: sc.xa, ..NextA::default() });
         let mut gi = 0;
         for (b, blk) in m.blocks.iter().enumerate() {
@@ -319,8 +322,10 @@ impl Engine {
             let Some(cells) = p.canvas.as_ref().map(|c| &c.cells) else { continue }; // a recording has none
             for x in pos.max(*at)..(pos + t).min(at + cells.len()) { if cells[x - at].mark != 0 { unsafe { *self.h_ids.add(x - pos) = cells[x - at].mark }; } }
         }
+        for &(i, w) in &self.near.marks { unsafe { *self.h_ids.add(i) = w }; }
         self.place_tokens(ids);
         s.launch(mk.words, (t as u32, 1), (H / 32) as u32, &WordA { table: m.words, ids: p(self.h_ids), h: self.sc.h });
+        self.not_words();
         for (at, p) in &self.pictures {
             for (first, had, n) in p.runs() {
                 let (from, to) = (pos.max(at + first), (pos + t).min(at + first + n));
