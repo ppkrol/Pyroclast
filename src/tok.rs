@@ -63,6 +63,25 @@ pub mod mini {
     pub const SOUND_END: u32 = 248071;
     pub const SPEAK: u32 = 248100; // what follows it says aloud
     pub const SPOKEN: u32 = 248101; // what it says aloud is over
+    // a live conversation, see src/minicpm/duplex.rs
+    pub const UNIT: u32 = 248094; // a second
+    pub const UNIT_END: u32 = 248095;
+    pub const LISTEN: u32 = 248102;
+    pub const TALK: u32 = 248103;
+    pub const CHUNK_END: u32 = 248114; // nothing more in this second
+    pub const CHUNK_SPOKEN: u32 = 248116;
+    pub const TTS_PAD: u32 = 248117;
+    pub const TURN_END: u32 = 248143; // the answer is over
+    pub const VIDEO_SLOT: u32 = 248144;
+    pub const VIDEO_SLOT_END: u32 = 248145;
+    pub const AUDIO_SLOT: u32 = 248146;
+    pub const AUDIO_SLOT_END: u32 = 248147;
+    pub const EVENT_SLOT: u32 = 248148;
+    pub const EVENT_SLOT_END: u32 = 248149;
+    pub const EVENT: u32 = 248157;
+    pub const EVENT_END: u32 = 248158;
+    pub const SPOKEN_SLOT: u32 = 248159;
+    pub const SPOKEN_SLOT_END: u32 = 248160;
 }
 pub mod muse {
     pub const BEGIN: u32 = 200000;

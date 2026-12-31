@@ -242,13 +242,20 @@ impl Sight {
 
 /// Eyes and ears, as the engine knows them. Each is loaded when there is something for it.
 pub struct Eyes { sight: Option<Sight>, ears: Option<Ears>, file: PathBuf, memory: EyesMemory }
+impl Eyes {
+    fn ears(&mut self) -> Result<&mut Ears, String> {
+        if self.ears.is_none() { self.ears = Some(Ears::load(ears::FILE.get().ok_or("there are no ears")?, self.memory)?); }
+        Ok(self.ears.as_mut().unwrap())
+    }
+    /// One more second of a live recording.
+    pub fn hear(&mut self, line: &mut ears::Line, part: &[f32], at: Ptr, main: Stream, copy: Stream, ferry: &Ferry) -> Result<Vec<f32>, String> { self.ears()?.hear(line, part, at, main, copy, ferry) }
+}
 impl Reader for Eyes {
     fn load(file: &Path, memory: EyesMemory) -> Result<Eyes, String> { Ok(Eyes { sight: None, ears: None, file: file.into(), memory }) }
     fn room(p: &Picture) -> usize { if p.kind == Kind::Sound { Ears::room(p) } else { Sight::room(p) } }
     fn read(&mut self, p: &Picture, at: Ptr, main: Stream, copy: Stream, ferry: &Ferry) -> Result<(), String> {
         if p.kind == Kind::Sound {
-            if self.ears.is_none() { self.ears = Some(Ears::load(ears::FILE.get().ok_or("there are no ears")?, self.memory)?); }
-            return self.ears.as_mut().unwrap().read(p, at, main, copy, ferry);
+            return self.ears()?.read(p, at, main, copy, ferry);
         }
         if self.sight.is_none() { self.sight = Some(Sight::load(&self.file, self.memory)?); }
         self.sight.as_mut().unwrap().read(p, at, main, copy, ferry)

@@ -2168,6 +2168,7 @@ impl Engine {
         }
     }
 
+    fn live(&mut self) -> Option<&mut dyn crate::run::Live> { None }
     fn swap_own(&mut self, o: &mut Own) {
         std::mem::swap(&mut self.small.dkv, &mut o.dkv);
         std::mem::swap(&mut self.small.past, &mut o.past);

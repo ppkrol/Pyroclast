@@ -488,22 +488,7 @@ pub struct Picture { pub kind: Kind, pub id: u64, pub gw: usize, pub gh: usize, 
 impl Picture {
     /// `id` stands for the picture's content: the same picture must always get the same one.
     pub fn new(kind: Kind, id: u64, img: &Rgb) -> Result<Picture, String> {
-        if kind == Kind::MiniCpm {
-            let c = canvas::cut(img.w, img.h);
-            let v = Canvas::new(&c)?;
-            let whole = resize(img, c.overview.0, c.overview.1, false);
-            let mut all = cut::<MINI_PATCH>(&whole, c.overview.0, c.overview.1);
-            if c.grid.0 > 0 {
-                let (w, h) = (c.fine.0 / c.grid.0, c.fine.1 / c.grid.1);
-                let fine = resize(img, c.fine.0, c.fine.1, false);
-                for i in 0..c.grid.0 * c.grid.1 {
-                    let (x, y) = (i % c.grid.0 * w, i / c.grid.0 * h);
-                    let tile: Vec<u8> = (0..h).flat_map(|r| &fine[((y + r) * c.fine.0 + x) * 3..][..w * 3]).copied().collect();
-                    all.extend(cut::<MINI_PATCH>(&tile, w, h));
-                }
-            }
-            return Ok(Picture { kind, id, gw: v.cells.len(), gh: 1, fine: (all.len() / (3 * MINI_PATCH * MINI_PATCH), 1), canvas: Some(v), patches: Mutex::new(all), seen: OnceLock::new() });
-        }
+        if kind == Kind::MiniCpm { return Picture::canvas(id, img, canvas::cut(img.w, img.h)); }
         if kind == Kind::Gemma {
             let (gw, gh) = gemma_grid(img.w, img.h, GEMMA_TOKENS.load(Relaxed));
             let (w, h) = (gw * GEMMA_FOLD * GEMMA_PATCH, gh * GEMMA_FOLD * GEMMA_PATCH);
@@ -515,6 +500,23 @@ impl Picture {
         }
         let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)?, _ => muse_grid(img.w, img.h) };
         Ok(Picture { kind, id, gw, gh, fine: (gw * 2, gh * 2), canvas: None, patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), _ => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
+    }
+    /// MiniCPM-o: a frame of a film. It is seen as a whole only, whatever its size, in about 64 tokens.
+    pub fn frame(id: u64, img: &Rgb) -> Result<Picture, String> { Picture::canvas(id, img, canvas::Cut { grid: (0, 0), fine: (0, 0), ..canvas::cut(img.w, img.h) }) }
+    fn canvas(id: u64, img: &Rgb, c: canvas::Cut) -> Result<Picture, String> {
+        let v = Canvas::new(&c)?;
+        let whole = resize(img, c.overview.0, c.overview.1, false);
+        let mut all = cut::<MINI_PATCH>(&whole, c.overview.0, c.overview.1);
+        if c.grid.0 > 0 {
+            let (w, h) = (c.fine.0 / c.grid.0, c.fine.1 / c.grid.1);
+            let fine = resize(img, c.fine.0, c.fine.1, false);
+            for i in 0..c.grid.0 * c.grid.1 {
+                let (x, y) = (i % c.grid.0 * w, i / c.grid.0 * h);
+                let tile: Vec<u8> = (0..h).flat_map(|r| &fine[((y + r) * c.fine.0 + x) * 3..][..w * 3]).copied().collect();
+                all.extend(cut::<MINI_PATCH>(&tile, w, h));
+            }
+        }
+        Ok(Picture { kind: Kind::MiniCpm, id, gw: v.cells.len(), gh: 1, fine: (all.len() / (3 * MINI_PATCH * MINI_PATCH), 1), canvas: Some(v), patches: Mutex::new(all), seen: OnceLock::new() })
     }
     /// A picture that is cut up already, or a recording: `tokens` in a row, made of `fine` pieces.
     pub fn ready(kind: Kind, id: u64, tokens: usize, fine: usize, patches: Vec<f32>) -> Picture { Picture { kind, id, gw: tokens, gh: 1, fine: (fine, 1), canvas: None, patches: Mutex::new(patches), seen: OnceLock::new() } }

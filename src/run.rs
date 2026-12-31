@@ -85,6 +85,31 @@ pub struct Pen<'a> { pub slot: usize, pub rules: Option<&'a mut Rules>, pub f: &
 pub struct Told { pub passes: u64, pub guesses: u64, pub right: u64, pub lookups: u64, pub cold: u64, /// why it had to be broken off
     pub fault: Option<&'static str> }
 
+/// What a live conversation needs of an engine: it reads and writes one second at a time, beside ears that listen all the while (src/minicpm/duplex.rs).
+/// Its chat begins with what `prepare` has read, all but the last token of it. Between `live_begin` and `live_end` nothing else may use the engine.
+pub trait Live {
+    /// Holds `positions` of context, and the VRAM to hear and to see pictures like `frame`. The experts that lie there give way once, not every second.
+    fn live_begin(&mut self, eyes: Option<&Path>, positions: usize, frame: Option<&Picture>) -> Result<(), String>;
+    /// Gives all that back. The chat goes back to where `live_begin` found it.
+    fn live_end(&mut self);
+    /// Ten tokens for the next second of the recording, `live_wants` samples long.
+    fn live_hear(&mut self, part: &[f32]) -> Result<Vec<f32>, String>;
+    fn live_wants(&self) -> usize;
+    /// Reads a picture, no larger than `frame`.
+    fn live_see(&mut self, p: &Picture) -> Result<(), String>;
+    /// Before the passes of a second, and after them: the processor's threads stand ready in between.
+    fn live_awake(&mut self, on: bool);
+    /// Goes on in the chat by `ids`. Where stand-ins are, `seen` says what was heard or seen: from which of the tokens on, and their numbers. A picture's
+    /// marks are stand-ins, too, because they have places on it; `marks` says which words they are.
+    /// `scores`: what may follow the last one, for every token.
+    fn live_read(&mut self, ids: &[u32], seen: &[(usize, &[f32])], marks: &[(usize, u32)], scores: bool) -> Result<&[f32], String>;
+    /// Tokens of the chat so far, and how many fit.
+    fn live_room(&self) -> (usize, usize);
+    /// Forgets `n` tokens (a multiple of four) from position `from` on. Those after them keep their distance in time, and what the linear attention made of
+    /// the forgotten ones stays in its state, as at the authors'.
+    fn live_forget(&mut self, from: usize, n: usize);
+}
+
 /// One model on one GPU, with one conversation at a time or, with --slots, several. src/engine.rs implements it once per model.
 pub trait Engine: Send {
     fn prepare(&mut self, ids: &[u32]) -> Result<(usize, usize), String>;
@@ -100,6 +125,8 @@ pub trait Engine: Send {
     /// From now on the final hidden state of every token that is written lies in `ring` on the card, by position (see voice/talk.rs); 0: no more. The stream
     /// on which it gets there, for whoever goes on from it. None: this model has no voice.
     fn overhear(&mut self, _ring: crate::hip::Ptr) -> Option<crate::hip::Stream> { None }
+    /// For a model that can listen and speak at once.
+    fn live(&mut self) -> Option<&mut dyn Live> { None }
     /// Values per token between the layers: what a picture reader has to put out.
     fn width(&self) -> usize;
     fn open_eyes(&mut self, file: Option<&Path>, pictures: &[(usize, Arc<Picture>)]) -> Result<(), String>;

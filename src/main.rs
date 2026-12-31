@@ -64,6 +64,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
   pyroclast hear FILE [--out FILE] [--live on]                       hears one recording with the ears of MiniCPM-o alone, whole or second by second
   pyroclast say TEXT [--out FILE.wav]                                a text, spoken by MiniCPM-o
+  pyroclast duplex FILE.wav [--out FILE.wav] [--frames DIR]          a recording as one side of a live conversation with it
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
@@ -199,6 +200,60 @@ fn say(a: &Args) -> Result<(), String> {
     let secs = pcm.len() as f64 / minicpm::voice::RATE as f64;
     std::fs::write(out, minicpm::voice::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
     eprintln!("{secs:.1} s of speech in {:.2} s ({:.0} ms for its sounds, {:.0} ms to make them heard): {out}", t0.elapsed().as_secs_f64(), t.told.speaking, t.told.sounding);
+    Ok(())
+}
+/// `duplex FILE.wav`: a recording as one side of a live conversation, as fast as it goes. --out FILE.wav: both sides, left the recording, right the model;
+/// --trace FILE: what came of every second, a line of JSON each; --follow TRACE: says what is written there (of llama.cpp-omni or of this command), to compare the scores.
+fn duplex(a: &Args) -> Result<(), String> {
+    use minicpm::duplex::{prologue, Dialogue, Manner, HEARD};
+    let read = |f: &str| std::fs::read(f).map_err(|e| format!("{f}: {e}"));
+    let open = |f: &str| minicpm::sound::open(&read(f)?).map_err(|e| format!("{f}: {e}"));
+    let file = a.pos.get(1).ok_or("duplex needs a recording")?;
+    let pcm = open(file)?;
+    let mut frames: Vec<PathBuf> = match a.str("frames") { Some(d) => std::fs::read_dir(d).map_err(|e| format!("{d}: {e}"))?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|x| x == "jpg" || x == "png")).collect(), None => vec![] };
+    frames.sort();
+    let sample = a.str("sample").map(|f| Ok::<_, String>(std::sync::Arc::new(picture::Picture::sound(7, &open(f)?)?))).transpose()?;
+    let mut b = a.clone();
+    if a.str("voice").is_none() { b.set("voice", "on"); }
+    let (mut e, tk) = load(&b)?;
+    let mut voice = talker(&mut *e);
+    if let Some(v) = &mut voice { e.overhear(v.ring()); v.v.speaker.sure = a.str("sure").is_some(); }
+    let d = Manner::default();
+    let mut m = Dialogue::new(Manner { temp: a.num("temp", d.temp)?, top_k: a.num("top-k", d.top_k)?, top_p: a.num("top-p", d.top_p)?, bar: a.num("bar", d.bar)?, seed: a.num("seed", 0u64)?, ..d });
+    m.keep = a.str("trace").is_some();
+    if let Some(f) = a.str("follow") {
+        let text = String::from_utf8(read(f)?).map_err(|e| format!("{f}: {e}"))?;
+        let lines: Vec<json::J> = text.lines().filter(|l| l.contains("\"ids\"")).map(json::J::parse).collect::<Result<_, _>>()?;
+        m.follow = Some(lines.iter().map(|l| l.get("ids").map_or(vec![], |x| x.arr().iter().filter_map(|n| n.num()).map(|n| n as u32).collect())).collect());
+    }
+    let look = |p: &PathBuf| picture::Picture::frame(1, &picture::open(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)?);
+    let first = frames.first().map(look).transpose()?;
+    let start = prologue(&tk, a.str("system").unwrap_or(minicpm::duplex::SYSTEM), sample.as_deref());
+    m.begin(&mut *e, senses(a).as_deref(), start, sample, a.num("window", 16384usize)?, first.as_ref())?;
+    m.hear(&pcm);
+    let (mut trace, mut out, mut all) = (String::new(), vec![0f32; pcm.len() * 3 / 2 + 24000], vec![]);
+    for i in 0.. {
+        let p = if frames.is_empty() { None } else { Some(look(&frames[i.min(frames.len() - 1)])?) };
+        let Some(s) = m.second(&mut *e, voice.as_mut(), p.as_ref(), &tk)? else { break };
+        println!("{:3} {} {:.4} {:5} tokens{} | hear {:3.0} see {:3.0} read {:3.0} write {:3.0} say {:3.0} = {:3.0} ms | {:2} {:2} {:?}{}", i + 1, if s.speaks { "speak " } else { "listen" }, s.chance, s.tokens, if s.forgot > 0 { format!(" (forgot {})", s.forgot) } else { String::new() }, s.ms.hear, s.ms.see, s.ms.read, s.ms.write, s.ms.say, s.ms.all, s.words.len(), s.sounds, s.text, if s.over { " ." } else { "" });
+        let ids: Vec<String> = std::iter::once(if s.speaks { tok::mini::TALK } else { tok::mini::LISTEN }).chain(s.words.iter().copied()).map(|x| x.to_string()).collect();
+        let scores: Vec<String> = s.scores.iter().map(|r| format!("[{}]", r.iter().map(|(t, l)| format!("[{t},{l:.5}]")).collect::<Vec<_>>().join(","))).collect();
+        trace += &format!("{{\"ids\":[{}],\"chance\":{:.6},\"over\":{},\"sounds\":{},\"scores\":[{}]}}\n", ids.join(","), s.chance, s.over, s.sounds, scores.join(","));
+        let at = (i + 1) * 24000;
+        if out.len() < at + s.sound.len() { out.resize(at + s.sound.len(), 0.0); }
+        out[at..at + s.sound.len()].copy_from_slice(&s.sound);
+        all.push(s.ms.all);
+    }
+    e.live().unwrap().live_end();
+    let word = |s: &str| a.str(s).map(|f| f.to_string());
+    if let Some(f) = word("trace") { std::fs::write(&f, trace).map_err(|e| format!("{f}: {e}"))?; }
+    if let Some(f) = word("out") {
+        // both at 24 kHz; the recording between its samples in a straight line
+        let left = |i: usize| { let x = i as f64 * HEARD as f64 / 24000.0; let (j, r) = (x as usize, x.fract() as f32); pcm.get(j).map_or(0.0, |v| v * (1.0 - r) + pcm.get(j + 1).unwrap_or(v) * r) };
+        std::fs::write(&f, minicpm::voice::wav2(&(0..out.len()).map(|i| [left(i), out[i]]).collect::<Vec<_>>())).map_err(|e| format!("{f}: {e}"))?;
+    }
+    all.sort_by(f64::total_cmp);
+    if !all.is_empty() { println!("{} seconds: {:.0} ms each (half of them), {:.0} (95 of 100), {:.0} at most", all.len(), all[all.len() / 2], all[(all.len() * 95 / 100).min(all.len() - 1)], all[all.len() - 1]); }
     Ok(())
 }
 /// Folders with inputs and what a reference made of them, see src/minicpm/voice/test.rs.
@@ -1048,6 +1103,7 @@ fn main() {
         }
         Some("voice-test") => voice_test(&a),
         Some("say") => say(&a),
+        Some("duplex") => duplex(&a),
         Some("bench") => bench(&a),
         Some("logits") => logits(&a),
         Some("plain") => plain(&a),

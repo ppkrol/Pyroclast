@@ -187,6 +187,18 @@ impl Voice {
         Ok(Voice { card, speaker, flow, wave, vram: v.map(|v| v.total) })
     }
     /// From now on it calculates on this stream.
+    /// Of the `t` frames at `flow.mel` the first `n` become as quiet as the quietest in each band.
+    pub fn quiet(&mut self, t: usize, n: usize) {
+        let (s, at) = (self.card.s, self.flow.mel);
+        let mut v = vec![0f32; t * flow::MELS];
+        s.sync();
+        s.copy_d2h(v.as_mut_ptr() as _, at, v.len() * 4);
+        s.sync();
+        let low: Vec<f32> = (0..flow::MELS).map(|b| v.iter().skip(b).step_by(flow::MELS).copied().fold(f32::MAX, f32::min)).collect();
+        let v: Vec<f32> = low.repeat(n.min(t));
+        s.copy_h2d(at, v.as_ptr() as _, v.len() * 4);
+        s.sync();
+    }
     pub fn move_to(&mut self, s: Stream) { self.card.s.sync(); self.card.s = s; self.speaker.card.s = s; self.flow.card.s = s; self.wave.card.s = s; }
 }
 
@@ -200,6 +212,14 @@ pub fn wav_head(n: usize) -> Vec<u8> {
     o.extend((RATE as u32 * 2).to_le_bytes());
     o.extend(b"\x02\0\x10\0data");
     o.extend(n.to_le_bytes());
+    o
+}
+/// The same for two channels.
+pub fn wav2(pcm: &[[f32; 2]]) -> Vec<u8> {
+    let mut o = wav_head(pcm.len() * 4);
+    (o[22], o[32]) = (2, 4);
+    o[28..32].copy_from_slice(&(RATE as u32 * 4).to_le_bytes());
+    o.extend(pcm.iter().flat_map(|x| pcm16(x)));
     o
 }
 pub fn wav(pcm: &[f32]) -> Vec<u8> { [wav_head(pcm.len() * 2), pcm16(pcm)].concat() }

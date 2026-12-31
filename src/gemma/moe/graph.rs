@@ -131,6 +131,7 @@ impl Near { fn new(_: &Model, chunk: usize) -> Near { Near { tops: hip::host_all
 fn index(b: usize) -> usize { if far(b) { b / 6 } else { b - b / 6 } }
 
 impl Engine {
+    fn live(&mut self) -> Option<&mut dyn crate::run::Live> { None }
     fn swap_own(&mut self, _: &mut Own) {}
     fn past(&self, _: &Own) -> Ptr { 0 }
     fn share_test(&self) -> Result<String, String> { Err("this model has no kernels that read experts from RAM".into()) }

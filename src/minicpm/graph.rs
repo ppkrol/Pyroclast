@@ -97,14 +97,16 @@ batch_kernels! { d_mul_2048 d_mul_4096 d_head d_mulq_4096 d_mulk_2048 d_mulk_409
 #[derive(Clone, Copy)]
 struct Mini { words: Kernel, d_gdn: Kernel, p_gdn_norm: Kernel, d_next: Kernel, p_next: Kernel, d_next_moe: Kernel, p_next_moe: Kernel, d_ready: Kernel, p_ready: Kernel, d_attend: Kernel, p_attend: Kernel, d_gated: Kernel, p_gated: Kernel }
 /// The kernels of this model alone. Nothing here is read from a table on the drive.
-struct Near { k: Mini }
+struct Near { k: Mini, /// a live conversation (live.rs), and for its next pass: from which row on something else stands than a word, where it lies in RAM, and how many rows
+    hearing: Option<Hearing>, instead: Vec<(usize, Ptr, usize)>, /// the last token was a picture's
+    within: bool }
 impl Near {
     fn new(_: &Model, _: usize) -> Near {
         let m = Module::load(hip::gpu().minicpm()).unwrap_or_else(|e| panic!("{e}"));
         let k = |n: &str| m.get(n);
         let k = Mini { words: k("m_words"), d_gdn: k("d_gdn"), p_gdn_norm: k("p_gdn_norm"), d_next: k("d_next"), p_next: k("p_next"), d_next_moe: k("d_next_moe"), p_next_moe: k("p_next_moe"), d_ready: k("d_ready"), p_ready: k("p_ready"), d_attend: k("d_attend"), p_attend: k("p_attend"), d_gated: k("d_gated"), p_gated: k("p_gated") };
         std::mem::forget(m);
-        Near { k }
+        Near { k, hearing: None, instead: vec![], within: false }
     }
 }
 
@@ -253,6 +255,10 @@ impl Engine {
         let spans = cut(&[(0, n, pos, 0)]);
         self.stamp("between passes");
         s.launch(mk.words, (tn, 1), (H / 32) as u32, &WordA { table: m.words, ids, h: sc.h });
+        for &(row, from, n) in &self.near.instead {
+            #[repr(C)] #[derive(Clone, Copy)] struct Cp { dst: Ptr, src: Ptr }
+            s.launch(k.d_copy, (groups(n * H * 4, 4096), 1), 256, &Cp { dst: sc.h + (row * H * 4) as Ptr, src: from });
+        }
         self.next(mk.d_next, 0, n, NextA { w: m.blocks[0].norm, x: sc.xa, ..NextA::default() });
         let mut gi = 0;
         for (b, blk) in m.blocks.iter().enumerate() {

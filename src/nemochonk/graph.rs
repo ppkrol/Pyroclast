@@ -1589,6 +1589,7 @@ impl Near {
 struct Own { dkv: Ptr }
 impl Own { fn new(v: &mut Vram) -> Own { Own { dkv: v.get(KV_POS * 1280) } } }
 impl Engine {
+    fn live(&mut self) -> Option<&mut dyn crate::run::Live> { None }
     fn swap_own(&mut self, o: &mut Own) { std::mem::swap(&mut self.small.dkv, &mut o.dkv); self.sc.dkv = self.small.dkv; }
     fn past(&self, _: &Own) -> Ptr { 0 }
     fn share_test(&self) -> Result<String, String> { Err("this model has no kernels that read experts from RAM".into()) }

@@ -6,6 +6,7 @@
 pub mod canvas;
 pub mod chat;
 pub mod decode;
+pub mod duplex;
 pub mod ears;
 pub mod eyes;
 pub mod model;
@@ -16,6 +17,7 @@ use crate::qwen4::maths;
 pub mod engine {
     include!("../engine.rs");
     include!("graph.rs");
+    include!("live.rs");
 }
 /// Whether a file is this model, by its header.
 pub fn known(g: &crate::gguf::Gguf) -> bool { matches!(g.meta.get("general.architecture"), Some(crate::gguf::Value::Str(s)) if s == b"qwen35moe") }

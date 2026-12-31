@@ -10,7 +10,7 @@ const HIGH: usize = 4;
 const DEEP: usize = 16; // layers of the diffusion
 const STEPS: usize = 5; // the recording's keys and values are there for five steps and no other number
 const PAST: usize = 100; // frames remembered beyond the recording
-const MELS: usize = 80;
+pub(super) const MELS: usize = 80;
 const ZERO: usize = 64; // the row of distance 0 among the distances
 
 /// Which slots of keys and values are in use, in the order the kernels are to see them.

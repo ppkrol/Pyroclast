@@ -17,6 +17,8 @@ const SPEAK: u32 = 248100; // <|tts_bos|>: now speak
 const OVER: u32 = 248101; // <|tts_eos|>: no more words follow
 /// Words it gets at a time.
 pub const WORDS: usize = 10;
+/// Sound tokens in a second.
+pub const PER_SECOND: usize = 25;
 const MOST: usize = 32; // tokens per pass
 
 struct Layer { attn: Ptr, qkv: Ptr, out: Ptr, ff: Ptr, wide: Ptr, down: Ptr }
@@ -30,7 +32,8 @@ impl Default for Draw { fn default() -> Draw { Draw { temp: 0.8, top_p: 0.85, to
 pub struct Speaker {
     pub(crate) card: Card, mail: Mail, words: Vec<u8>, sounds: Vec<u8>, layers: Vec<Layer>, norm: Ptr, head: Ptr, think: [(Ptr, Ptr); 2],
     kv: Ptr, x: Ptr, h: Ptr, q: Ptr, o: Ptr, w: Ptr, thoughts: Ptr, word: Ptr, logits: Ptr,
-    pos: usize, said: Vec<u16>, dice: Dice, pub draw: Draw,
+    pos: usize, said: Vec<u16>, dice: Dice, pub draw: Draw, /// for comparisons: always the likeliest sound
+    pub sure: bool,
 }
 unsafe impl Send for Speaker {}
 
@@ -56,7 +59,7 @@ impl Speaker {
         let think = [(l.half(&["projector_semantic.linear1.weight".into()], THOUGHT, W)?, l.put("projector_semantic.linear1.bias", &[W])?), (l.half(&["projector_semantic.linear2.weight".into()], W, W)?, l.put("projector_semantic.linear2.bias", &[W])?)];
         let v = l.v;
         Ok(Speaker { card, mail: Mail::new(1 << 20), words, sounds, layers, norm, head, think, kv: v.get(LAYERS * HEADS * PLACES * 128 * 2), x: v.get(MOST * W * 4), h: v.get(MOST * W * 4), q: v.get(MOST * 3 * W * 4), o: v.get(MOST * W * 4), w: v.get(MOST * FF * 4),
-            thoughts: v.get(MOST * THOUGHT * 4), word: v.get(MOST * W * 4), logits: v.get(SOUNDS * 4), pos: 0, said: vec![], dice: Dice::new(0), draw: Draw::default() })
+            thoughts: v.get(MOST * THOUGHT * 4), word: v.get(MOST * W * 4), logits: v.get(SOUNDS * 4), pos: 0, said: vec![], dice: Dice::new(0), draw: Draw::default(), sure: false })
     }
     /// A new answer.
     pub fn begin(&mut self, seed: u64) { (self.pos, self.dice) = (0, Dice::new(seed)); self.said.clear(); }
@@ -113,6 +116,23 @@ impl Speaker {
         self.pass(1);
         self.mail.fetch(&self.card.s, self.logits, SOUNDS)
     }
+    /// Says the words of a second of a live conversation: up to 25 sound tokens, and exactly as many in the middle of an answer (`whole`). As the authors do
+    /// it there, each second is drawn by itself: without cuts, the first token without regard to what was said, and the others only to this second's.
+    pub fn second(&mut self, ids: &[u32], thoughts: &[Ptr], last: bool, whole: bool) -> Result<Vec<u16>, String> {
+        if self.pos + ids.len() + 2 + PER_SECOND > PLACES { self.pos = 0; }
+        let draw = Draw { top_p: 1.0, top_k: SOUNDS, ..self.draw };
+        let mut said: Vec<u16> = vec![];
+        let mut l = self.hear(ids, thoughts, last)?.to_vec();
+        loop {
+            if whole { l[DONE as usize] = f32::NEG_INFINITY; }
+            let next = if self.sure { best(&l, &said, &draw) } else { pick(&l, &said, &draw, self.dice.even()) };
+            if next == DONE { return Ok(said); }
+            said.push(next);
+            if said.len() == PER_SECOND && last { return Ok(said); }
+            l = self.after(next).to_vec();
+            if said.len() == PER_SECOND { return Ok(said); }
+        }
+    }
     /// Says these words: `out` gets each sound token and answers whether to go on. Returns whether it was allowed to end.
     pub fn text(&mut self, ids: &[u32], thoughts: &[Ptr], last: bool, out: &mut dyn FnMut(u16) -> bool) -> Result<bool, String> {
         // Now and then it does not find its end, and repeats itself. The authors allow 30 sound tokens per word, twice what slow speech takes.
@@ -130,19 +150,26 @@ impl Speaker {
         Ok(true)
     }
 }
+/// The scores by the temperature, with less for what was said lately.
+fn weighed(scores: &[f32], said: &[u16], d: &Draw) -> Vec<f32> {
+    let mut l: Vec<f32> = scores.iter().map(|x| x / d.temp).collect();
+    let near = &said[said.len().saturating_sub(d.window)..];
+    for (i, t) in near.iter().enumerate() {
+        if near[..i].contains(t) { continue; }
+        let f = d.again.powi(near.iter().filter(|x| *x == t).count() as i32);
+        let x = &mut l[*t as usize];
+        *x = if *x < 0.0 { *x * f } else { *x / f };
+    }
+    l
+}
+/// The likeliest sound.
+fn best(scores: &[f32], said: &[u16], d: &Draw) -> u16 { let l = weighed(scores, said, d); (0..l.len()).rev().max_by(|&a, &b| l[a].total_cmp(&l[b])).unwrap() as u16 }
 /// Draws a sound token as the authors do: the scores by the temperature; then, but for the very first token, less for what was said lately, the likeliest
 /// that make up `top_p`, and of those `top_k`, at least three.
 pub fn pick(scores: &[f32], said: &[u16], d: &Draw, u: f32) -> u16 {
-    let mut l: Vec<f32> = scores.iter().map(|x| x / d.temp).collect();
+    let l = weighed(scores, said, d);
     let mut order: Vec<u16> = (0..l.len() as u16).collect();
     if !said.is_empty() {
-        for (i, t) in said[said.len().saturating_sub(d.window)..].iter().enumerate() {
-            let near = &said[said.len().saturating_sub(d.window)..];
-            if near[..i].contains(t) { continue; }
-            let f = d.again.powi(near.iter().filter(|x| *x == t).count() as i32);
-            let x = &mut l[*t as usize];
-            *x = if *x < 0.0 { *x * f } else { *x / f };
-        }
         let better = |a: &u16, b: &u16| l[*b as usize].total_cmp(&l[*a as usize]).then(a.cmp(b));
         if d.top_k < order.len() { order.select_nth_unstable_by(d.top_k, better); order.truncate(d.top_k); }
         order.sort_unstable_by(better);

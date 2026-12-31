@@ -104,6 +104,7 @@ struct Scratch {
 struct Own;
 impl Own { fn new(_: &mut Vram) -> Own { Own } }
 impl Engine {
+    fn live(&mut self) -> Option<&mut dyn crate::run::Live> { None }
     fn swap_own(&mut self, _: &mut Own) {}
     fn past(&self, _: &Own) -> Ptr { 0 }
 }

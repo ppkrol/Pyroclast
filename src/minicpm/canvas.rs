@@ -102,6 +102,8 @@ impl Cursor {
         let low = |x: i32| (if self.next == 0 { x.max(0) } else { x }) as u16 as u32; // there is nothing before 0
         [self.next, low(row) << 16 | low(col)]
     }
+    /// Whether the last token was a picture's.
+    pub fn within(&self) -> bool { self.within }
     /// The position of a text token that comes next.
     pub fn next(&self) -> u32 { if self.within { self.next + self.wide + 1 } else { self.next } }
 }
