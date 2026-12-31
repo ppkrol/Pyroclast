@@ -143,7 +143,8 @@ fn progress_callback(sh: Arc<Shared>, slot: usize, to: Option<Sender<Event>>, to
 #[derive(Clone)]
 /// drafted/accepted: tokens guessed ahead and kept (MTP head and repeated text together), llama.cpp's draft_n / draft_n_accepted.
 /// experts/there: experts the answer needed while it was written, and how many of them were in VRAM.
-struct Report { finish: &'static str, prompt: usize, cached: usize, written: usize, thought: usize, drafted: usize, accepted: usize, experts: u64, there: u64, read_ms: f64, write_ms: f64 }
+struct Report { finish: &'static str, prompt: usize, cached: usize, written: usize, thought: usize, drafted: usize, accepted: usize, experts: u64, there: u64, read_ms: f64, write_ms: f64, /// what was said aloud, and after how many milliseconds of writing it began
+    speech: Option<(crate::minicpm::voice::talk::Told, f64)> }
 impl Report {
     fn usage(&self) -> String {
         format!("{{\"prompt_tokens\":{},\"completion_tokens\":{},\"total_tokens\":{},\"prompt_tokens_details\":{{\"cached_tokens\":{}}}}}", self.prompt, self.written, self.prompt + self.written, self.cached)
@@ -151,8 +152,9 @@ impl Report {
     fn timings(&self) -> String {
         let rate = |n: usize, ms: f64| if ms > 0.0 { n as f64 / ms * 1000.0 } else { 0.0 };
         let read = self.prompt - self.cached;
-        format!("{{\"cache_n\":{},\"prompt_n\":{read},\"prompt_ms\":{:.1},\"prompt_per_second\":{:.1},\"predicted_n\":{},\"predicted_ms\":{:.1},\"predicted_per_second\":{:.1},\"draft_n\":{},\"draft_n_accepted\":{},\"expert_n\":{},\"expert_n_vram\":{},\"thought_n\":{}}}",
-            self.cached, self.read_ms, rate(read, self.read_ms), self.written, self.write_ms, rate(self.written.saturating_sub(1), self.write_ms), self.drafted, self.accepted, self.experts, self.there, self.thought)
+        format!("{{\"cache_n\":{},\"prompt_n\":{read},\"prompt_ms\":{:.1},\"prompt_per_second\":{:.1},\"predicted_n\":{},\"predicted_ms\":{:.1},\"predicted_per_second\":{:.1},\"draft_n\":{},\"draft_n_accepted\":{},\"expert_n\":{},\"expert_n_vram\":{},\"thought_n\":{}{}}}",
+            self.cached, self.read_ms, rate(read, self.read_ms), self.written, self.write_ms, rate(self.written.saturating_sub(1), self.write_ms), self.drafted, self.accepted, self.experts, self.there, self.thought,
+            self.speech.map_or(String::new(), |(t, first)| format!(",\"speech\":{{\"seconds\":{:.2},\"first_ms\":{first:.0},\"tokens_ms\":{:.0},\"sound_ms\":{:.0}}}", t.samples as f64 / 24000.0, t.speaking, t.sounding)))
     }
 }
 
@@ -506,7 +508,7 @@ impl Talk {
         if !self.over && told.fault.is_none() { self.a.finish(&mut self.out); for p in self.out.drain(..) { let _ = job.to.send(Event::Piece(p)); } }
         if self.a.ended && job.start == prompt::Start::Text { sh.memory.lock().unwrap().add(prompt::meaning(&self.said.0, &self.said.1, self.said.2.iter().map(|c| (c.0.as_str(), c.1.clone()))), self.wrote); }
         let finish = if told.fault.is_some() { "broken off" } else if !self.over { "length" } else if self.a.calls > 0 { "tool_calls" } else { "stop" };
-        let r = Report { finish, prompt: job.ids.len(), cached: self.cached, written: n, thought: self.thought, drafted: told.guesses as usize, accepted: told.right as usize, experts: told.lookups, there: told.lookups.saturating_sub(told.cold), read_ms: self.read_ms, write_ms: self.first.elapsed().as_secs_f64() * 1000.0 };
+        let r = Report { finish, prompt: job.ids.len(), cached: self.cached, written: n, thought: self.thought, drafted: told.guesses as usize, accepted: told.right as usize, experts: told.lookups, there: told.lookups.saturating_sub(told.cold), read_ms: self.read_ms, write_ms: self.first.elapsed().as_secs_f64() * 1000.0 - self.told.map_or(0.0, |t| t.speaking + t.sounding), speech: self.told.map(|t| (t, self.first_sound.unwrap_or(0.0))) };
         *sh.last.lock().unwrap() = r.timings();
         sh.read_tokens.fetch_add((r.prompt - r.cached) as u64, Relaxed);
         sh.read_us.fetch_add((r.read_ms * 1000.0) as u64, Relaxed);
@@ -693,7 +695,7 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
                 // `arch` and `shim` are what opencode's engine-switch plugin and engines\nemochonk.ps1 look for
                 let (code, status, ctx) = sh.ready.get().map_or((503, "\"loading\",\"message\":\"loading model\",\"error\":{\"message\":\"Loading model\",\"type\":\"server_error\"}", 0), |x| (200, "\"ok\"", x.1));
                 let (name, arch) = model(sh);
-                let b = format!("{{\"status\":{status},\"engine\":\"pyroclast\",\"version\":\"{}\",\"model\":\"{name}\",\"arch\":\"{arch}\",\"shim\":\"{arch}-tools\",\"tools\":true,\"vision\":{},\"audio\":{},\"max_ctx\":{ctx},\"vram_experts\":{},\"total_experts\":{},\"lan\":{},\"lan_control\":{}}}", crate::VERSION, sh.sees.load(SeqCst), sh.hears.load(SeqCst), sh.vram_experts.load(SeqCst), sh.all_experts.load(SeqCst), sh.open.load(SeqCst), sh.lan.is_some());
+                let b = format!("{{\"status\":{status},\"engine\":\"pyroclast\",\"version\":\"{}\",\"model\":\"{name}\",\"arch\":\"{arch}\",\"shim\":\"{arch}-tools\",\"tools\":true,\"vision\":{},\"audio\":{},\"speech\":{},\"max_ctx\":{ctx},\"vram_experts\":{},\"total_experts\":{},\"lan\":{},\"lan_control\":{}}}", crate::VERSION, sh.sees.load(SeqCst), sh.hears.load(SeqCst), sh.speaks.load(SeqCst), sh.vram_experts.load(SeqCst), sh.all_experts.load(SeqCst), sh.open.load(SeqCst), sh.lan.is_some());
                 reply(&mut s, Some(&rq), code, &b)?
             }
             ("GET", "/stats") => {
@@ -717,7 +719,7 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
             }
             ("GET", "/props") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
-                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":{}}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst), sh.hears.load(SeqCst)))?
+                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":{},\"speech\":{}}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst), sh.hears.load(SeqCst), sh.speaks.load(SeqCst)))?
             }
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs, false)? { true => {} false => return Ok(()) },
             ("POST", "/responses") => match chat(&mut s, &rq, sh, jobs, true)? { true => {} false => return Ok(()) },
@@ -1144,7 +1146,7 @@ mod tests {
 
     #[test]
     fn timings_carries_draft_tokens() {
-        let r = Report { finish: "stop", prompt: 100, cached: 40, written: 30, thought: 0, drafted: 12, accepted: 7, experts: 400, there: 390, read_ms: 50.0, write_ms: 200.0 };
+        let r = Report { finish: "stop", prompt: 100, cached: 40, written: 30, thought: 0, drafted: 12, accepted: 7, experts: 400, there: 390, read_ms: 50.0, write_ms: 200.0, speech: None };
         let t = r.timings();
         assert!(t.contains("\"draft_n\":12"), "{t}");
         assert!(t.contains("\"draft_n_accepted\":7"), "{t}");

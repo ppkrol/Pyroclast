@@ -53,7 +53,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
                   [--lan on|off]                                     other devices in this PC's network may use it too (default off); the page can switch it while a model runs
                   [--progress SEC]                                   print the speed every SEC seconds while reading and writing (default 0: only at the end)
   pyroclast ui [--port 8090] [--browser off] [--models DIR]           a page in the browser: start and stop models, settings, chat (also without the word ui)
-  pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--sound FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
+  pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--sound FILE] [--speak OUT.wav] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
   pyroclast check [--at 60,3000] [--n 12] [--text FILE]               do both paths give the same answers?
@@ -63,6 +63,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast tokens TEXT | --file FILE                                token ids
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
   pyroclast hear FILE [--out FILE] [--live on]                       hears one recording with the ears of MiniCPM-o alone, whole or second by second
+  pyroclast say TEXT [--out FILE.wav]                                a text, spoken by MiniCPM-o
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
@@ -71,6 +72,7 @@ Common: --model nemochonk|qwen4|muse|gemma-31b-qat|gemma-26b-qat|DIR  --ple FILE
         --ssd auto|on|off (whether the rarest experts may stay on the SSD: if they fit nowhere else, for a longer context too, or never)
         --table auto|ram|disk (Qwen4: whether its word table for the layers lies in RAM or stays on the SSD)
         --ears FILE|off (the ears of MiniCPM-o; found by themselves beside the model or in its folder `audio`)
+        --voice on|off (MiniCPM-o speaks if a request asks for it; its files lie in the folders `tts` and `token2wav-gguf` beside the model; takes 1.5 GiB of VRAM; default off)
         --eyes-memory auto|ram|file (picture reader in RAM by default; file streams it from the GGUF when RAM is short)
         --threads N (default: the processor's cores, at most 16; more only if there are more cores)  --simd avx2|avx512 (default: the best the processor has)
 Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost relative to the model estimate
@@ -181,12 +183,19 @@ fn say(a: &Args) -> Result<(), String> {
     let t0 = Instant::now();
     e.overhear(t.ring());
     t.begin(a.num("seed", 0u64)?);
+    if a.str("keep").is_some() { t.kept = Some(Default::default()); } // for voice-test
+    let per = a.num("pass", 32usize)?.clamp(1, e.widest());
     e.feed(&ids[e.tokens().len()..], 1, None);
     for (i, c) in words.chunks(minicpm::voice::speak::WORDS).enumerate() {
-        e.feed(c, c.len().min(e.widest()), None);
+        e.feed(c, per, None);
         for (j, w) in c.iter().enumerate() { t.word(*w, from + i * minicpm::voice::speak::WORDS + j, &mut |p| { pcm.extend_from_slice(p); true })?; }
     }
     t.end(true, &mut |p| { pcm.extend_from_slice(p); true })?;
+    if let (Some(d), Some((w, h))) = (a.str("keep"), t.kept.take()) {
+        std::fs::create_dir_all(d).map_err(|e| format!("{d}: {e}"))?;
+        let bytes = |v: Vec<[u8; 4]>| v.concat();
+        for (n, b) in [("ids.i32", bytes(w.iter().map(|x| x.to_le_bytes()).collect())), ("thoughts.f32", bytes(h.iter().map(|x| x.to_le_bytes()).collect())), ("chat.i32", bytes(ids.iter().chain(&words).map(|x| x.to_le_bytes()).collect()))] { std::fs::write(Path::new(d).join(n), b).map_err(|e| format!("{d}/{n}: {e}"))?; }
+    }
     let secs = pcm.len() as f64 / minicpm::voice::RATE as f64;
     std::fs::write(out, minicpm::voice::test::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
     eprintln!("{secs:.1} s of speech in {:.2} s ({:.0} ms for its sounds, {:.0} ms to make them heard): {out}", t0.elapsed().as_secs_f64(), t.told.speaking, t.told.sounding);

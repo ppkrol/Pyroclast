@@ -1,5 +1,5 @@
 """Tests a running Pyroclast server from outside, the way opencode uses it. Prints one line per check."""
-import base64, http.client, json, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
+import base64, difflib, http.client, json, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 B = "http://127.0.0.1:8083"
 bad = 0
@@ -16,7 +16,7 @@ def post(body, headers={}, timeout=300):
     except urllib.error.HTTPError as e: return e.code, json.load(e)
 def stream(body):
     r = urllib.request.Request(B + "/v1/chat/completions", json.dumps({**full(body), "stream": True, "stream_options": {"include_usage": True}}).encode(), {"Content-Type": "application/json"})
-    out = {"text": "", "think": "", "calls": [], "finish": None, "usage": None, "timings": None, "done": False}
+    out = {"text": "", "think": "", "calls": [], "finish": None, "usage": None, "timings": None, "done": False, "said": "", "sound": b"", "id": None, "order": ""}
     for l in urllib.request.urlopen(r, timeout=300):
         l = l.decode("utf8").strip()
         if not l or l.startswith(":"): continue  # SSE comments carry no event
@@ -28,6 +28,9 @@ def stream(body):
             d = x["delta"]
             out["text"] += d.get("content") or ""; out["think"] += d.get("reasoning_content") or ""; out["calls"] += d.get("tool_calls") or []
             out["finish"] = x["finish_reason"] or out["finish"]
+            v = d.get("audio") or {}
+            out["said"] += v.get("transcript") or ""; out["sound"] += base64.b64decode(v.get("data") or ""); out["id"] = v.get("id") or out["id"]
+            out["order"] += ("t" if v.get("transcript") else "") + ("s" if v.get("data") else "")
     return out
 u = lambda t: {"role": "user", "content": t}
 T = [{"type": "function", "function": {"name": "get_weather", "description": "Current weather of a city", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}},
@@ -129,6 +132,40 @@ def slots_test():
     reused = sum(o["usage"]["prompt_tokens_details"]["cached_tokens"] > 0.9 * o["usage"]["prompt_tokens"] for o in r2)
     check(f"{2 * n} long chats in turns, each knows its own document", all(f"{WORDS[k % 8]}-{k}" in o["text"] for k, o in enumerate(r, 1)) and all(f"{WORDS[(k + 3) % 8]}ville" in o["text"].lower() for k, o in enumerate(r2, 1)), f"{reused} of {2 * n} went on without reading again")
     st = get("/stats"); check("all slots free again", st["active"] == st["queued"] == st["decoding"] == 0 and all(a["state"] == "idle" for a in st["agents"]))
+def speech_test():
+    """Spoken answers, checked with the model's own ears (--voice on, also with --only-speech)."""
+    unread = lambda s: s["usage"]["prompt_tokens"] - s["usage"]["prompt_tokens_details"]["cached_tokens"]
+    hear = lambda b: {"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": base64.b64encode(b).decode(), "format": "wav"}}, {"type": "text", "text": "Transcribe this recording word for word."}]}
+    aloud = {"modalities": ["text", "audio"], "audio": {"voice": "alloy", "format": "wav"}, "temperature": 0, "seed": 1, "reasoning_effort": "none"}
+    flat = lambda t: "".join(c for c in t.lower().replace("-", " ") if c.isalnum() or c == " ").split()
+    def alike(a, b): a, b = flat(a), flat(b); return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if a or b else 1.0
+    heard = lambda b: stream({"messages": [hear(b)], "temperature": 0, "reasoning_effort": "none"})["text"]
+    head = lambda pcm: b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16) + b"data" + struct.pack("<I", len(pcm)) + pcm
+    tale = u("Tell me in three short sentences what a lighthouse is for.")
+    c, r = post({"messages": [tale], **aloud}); m = r["choices"][0]["message"] if c == 200 else {}; v = m.get("audio") or {}; w = base64.b64decode(v.get("data", "")); secs = (len(w) - 44) / 48000
+    check("speaks: a WAV file and its transcript", c == 200 and m["content"] is None and w == head(w[44:]) and 3 < secs < 40 and len(v["transcript"]) > 40 and "<|" not in v["transcript"] and v["id"], f"{secs:.1f} s, {r.get('timings', {}).get('speech')}: {v.get('transcript', '')[:70]}")
+    t = heard(w); check("its own ears understand it", alike(t, v["transcript"]) > 0.85, f"{alike(t, v['transcript']):.0%} alike: {t[:80]}")
+    s = stream({"messages": [tale], **aloud, "audio": {"voice": "alloy", "format": "pcm16"}})
+    a = stream({"messages": [tale, {"role": "assistant", "audio": {"id": s["id"]}}, u("Which building was that about? One word.")], **{k: aloud[k] for k in ("temperature", "reasoning_effort")}})
+    check("a spoken answer is known by its name afterwards", "lighthouse" in a["text"].lower() and unread(a) < 40, f"read {unread(a)} of {a['usage']['prompt_tokens']} tokens: {a['text'][:40]}")
+    t = heard(head(s["sound"])) # not the same sound to the last bit: an expert that the processor calculates rounds differently from one on the card
+    check("speaks while it writes: sound in a stream", alike(t, s["said"]) > 0.85 and not s["text"] and s["done"] and "s" in s["order"].rstrip("s"), f"{alike(t, s['said']):.0%} alike, {s['order'].count('s')} pieces, the first after {s['timings']['speech']['first_ms']} ms")
+    c, r = post({"messages": [u("Answer only with the word: Yes")], **aloud}); v2 = r["choices"][0]["message"]["audio"]; n = len(base64.b64decode(v2["data"])) - 44
+    check("speaks a single word", c == 200 and 0.1 < n / 48000 < 4, f"{n / 48000:.2f} s: {v2['transcript']}")
+    s = stream({"messages": [u("Which colour do blue and yellow paint make together? Answer in one short sentence.")], **aloud, "audio": {}, "reasoning_effort": "low"}); t = heard(head(s["sound"]))
+    check("thinks first, and says only the answer", s["think"].strip() and alike(t, s["said"]) > 0.6 and len(s["sound"]) / 48000 < 2 + len(flat(s["said"])) * 1.2, f"thought {len(s['think'])} letters, {len(s['sound']) / 48000:.1f} s: {s['said'][:50]} | heard: {t[:50]}")
+    s = stream({"messages": [u("What is the weather in Oslo? Use the tool.")], "tools": T, **aloud, "audio": {}})
+    check("a tool call is not read aloud", [x["function"]["name"] for x in s["calls"]] == ["get_weather"] and len(s["sound"]) / 48000 < 2 + len(flat(s["said"])) * 1.2, f"{len(s['sound']) / 48000:.1f} s of speech, said: {s['said'][:60]!r}")
+    k = http.client.HTTPConnection("127.0.0.1", 8083); k.request("POST", "/v1/chat/completions", json.dumps({"messages": [u("Tell a very long story.")], **aloud, "audio": {}, "stream": True}), {"Content-Type": "application/json"}); x = k.getresponse(); got = 0
+    while got < 60000: got += len(x.read1(65536))
+    k.close(); x.close(); t0 = time.time()
+    while get("/stats")["active"] and time.time() - t0 < 60: time.sleep(0.05)
+    t0 = time.time() - t0; c, r = post({"messages": [tale], **aloud}); v = r["choices"][0]["message"]["audio"]; t = heard(base64.b64decode(v["data"]))
+    check("a client leaves in the middle of speech, and nothing of it is in the next answer", t0 < 3 and alike(t, v["transcript"]) > 0.85, f"free after {t0:.1f} s, then {alike(t, v['transcript']):.0%} alike: {t[:60]}")
+    bad4 = [{"audio": {"format": "mp3"}}, {"stream": True}, {"modalities": ["video"]}, {"response_format": {"type": "json_object"}}, {"messages": [tale, {"role": "assistant", "audio": {"id": "audio_x"}}, tale]}]
+    check("other formats, spoken JSON and unknown answers get error 400", [post({"messages": [tale], **aloud, **b})[0] for b in bad4] == [400] * 5)
+if "--only-speech" in sys.argv:
+    speech_test(); print("ALL CHECKS PASSED" if not bad else f"{bad} CHECKS FAILED"); sys.exit(bad > 0)
 if "--only-slots" in sys.argv:
     slots_test(); print(f"{'ALL CHECKS PASSED' if not bad else f'{bad} CHECKS FAILED'}"); sys.exit(bad > 0)
 
@@ -338,6 +375,9 @@ if h.get("audio") and len(speech) >= 2:
 elif h.get("audio"): print("        (recordings are not checked: give two with --speech FILE=WORD)")
 if h.get("audio"):
     check("damaged recordings, other formats and links get error 400", [post({"messages": [say(x, "?")]})[0] for x in (wav(b"RIFF1234"), wav(b"ID3", "mp3"), wav(b"#EXTM3U\nhttp://127.0.0.1:8083/a.mp3", "mp3"), {"type": "audio_url", "audio_url": {"url": "https://example.com/a.wav"}}, {"type": "input_audio"})] == [400] * 5)
+
+if h.get("speech") and h.get("audio"): speech_test()
+elif arch == "minicpm" and not h.get("speech"): check("without a voice a spoken answer gets error 400", post({"messages": [u("Hi")], "modalities": ["text", "audio"]})[0] == 400)
 
 # a client that leaves: while writing, and while a long prompt is read
 def leave(body, wait):

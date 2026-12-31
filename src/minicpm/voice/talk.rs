@@ -12,9 +12,10 @@ const THOUGHT: usize = 2048;
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Told { pub samples: usize, pub sounds: usize, pub speaking: f64, pub sounding: f64 }
 
-pub struct Talker { pub v: Voice, ring: Ptr, words: Vec<(u32, usize)>, sounds: Vec<u16>, on: bool, pub told: Told }
+pub struct Talker { pub v: Voice, ring: Ptr, words: Vec<(u32, usize)>, sounds: Vec<u16>, on: bool, pub told: Told, /// for tests: the words and what was thought at them
+    pub kept: Option<(Vec<u32>, Vec<f32>)> }
 impl Talker {
-    pub fn new(mut v: Voice, s: Stream) -> Talker { v.move_to(s); let ring = hip::malloc(HEARD * THOUGHT * 4); Talker { v, ring, words: vec![], sounds: vec![], on: false, told: Told::default() } }
+    pub fn new(mut v: Voice, s: Stream) -> Talker { v.move_to(s); let ring = hip::malloc(HEARD * THOUGHT * 4); Talker { v, ring, words: vec![], sounds: vec![], on: false, told: Told::default(), kept: None } }
     /// Where the engine is to leave its thoughts: see `Engine::overhear`.
     pub fn ring(&self) -> Ptr { self.ring }
     /// A new answer.
@@ -52,6 +53,11 @@ impl Talker {
     }
     fn say(&mut self, n: usize, last: bool, out: &mut dyn FnMut(&[f32]) -> bool) -> Result<(), String> {
         let (ids, thoughts): (Vec<u32>, Vec<Ptr>) = self.words.drain(..n).map(|(id, pos)| (id, f(self.ring, pos % HEARD * THOUGHT))).unzip();
+        if let Some((w, h)) = &mut self.kept {
+            let s = self.v.card.s;
+            s.sync();
+            for (id, t) in ids.iter().zip(&thoughts) { let n = h.len(); w.push(*id); h.resize(n + THOUGHT, 0.0); s.copy_d2h(h[n..].as_mut_ptr() as _, *t, THOUGHT * 4); s.sync(); }
+        }
         let (t, mut sounding, mut fault) = (std::time::Instant::now(), 0.0, None);
         let (Voice { speaker, flow, wave, .. }, sounds, told) = (&mut self.v, &mut self.sounds, &mut self.told);
         let went = speaker.text(&ids, &thoughts, last, &mut |s| {

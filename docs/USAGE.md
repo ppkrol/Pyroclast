@@ -216,6 +216,7 @@ For `pyroclast serve`, `chat` and the other commands. Most of them are also on t
 | `--lora-scale` | 1 | strength of `--lora`; 0 turns it off and keeps the base model |
 | `--draft` | found by itself | draft head: a folder for NemoChonk, a file for Qwen4 and Muse, or `off` |
 | `--eyes` | found by itself | picture reader file, or `off` |
+| `--voice` | off | MiniCPM-o 5.5 only: `on` lets it [speak](#api). Takes 1.5 GiB of graphics memory, so fewer experts lie there. Only with one slot |
 | `--eyes-memory` | auto | NemoChonk and Qwen4/Flash picture readers: `ram` keeps the reader in RAM (page-locked when possible), `file` streams it from the GGUF file, `auto` keeps it in RAM and uses the file only when there is not enough free RAM (512 MiB is left free besides the reader's size). `file` uses about 3 GiB less RAM for the BF16 NemoChonk reader but reads it from the drive again when the file is not in the page cache. The picture output is the same in both modes. Muse Glimmer, DeepSeek and Gemma 4 keep their picture reader in RAM |
 
 **Which `--reserve`?** What it keeps free is never used for the chat, so the task manager always shows that much as free. With `--ctx`, or if the chat is shorter than the
@@ -357,6 +358,12 @@ the answer: a model that is still thinking then has to stop and answer. With 1,2
 **Changing `reasoning_effort` within a NemoChonk chat** makes it read the whole chat again, because the effort stands at the start of the prompt. After 40,000 tokens that took [one user 9 seconds](https://github.com/AlienTekOrigin/Pyroclast/issues/75).
 
 **Pictures** go into user messages or tool results as base64 `data:` URLs; links are not fetched. [What a picture costs](MODELS.md#pictures).
+
+**Spoken answers** (MiniCPM-o 5.5, with `--voice on`): OpenAI's `"modalities": ["text", "audio"]` with `"audio": {"voice": ..., "format": ...}`. The answer then has `message.audio` with `id`, `data` (base64), `transcript`
+and `expires_at`, and `content` is `null`. `format` is `wav` (default) or `pcm16`; with `"stream": true` it is `pcm16`, and `delta.audio` brings pieces of the transcript and of the sound, about a second each, while the
+answer is still being written. 24,000 samples a second, 16 bits, one channel. There is one voice, whatever `voice` says. In the next request the answer may come back as `"audio": {"id": ...}` alone, which works for the last 256 answers until
+a restart, or as ordinary `content`. Thoughts and tool calls are not read aloud, and `response_format` does not go together with speech. A `stop` text ends the transcript, but words of it may still be heard. It speaks English and Chinese; other languages, such as
+Polish, come out as babble.
 
 Answers carry OpenAI's `usage` and llama.cpp's `timings`.
 
