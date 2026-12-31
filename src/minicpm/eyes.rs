@@ -5,8 +5,9 @@
 use super::model::H;
 use crate::gguf::{self, Aligned, Gguf};
 use crate::hip::{self, Events, Ferry, Kernel, Module, Ptr, Stream};
-use crate::picture::{as_bf16, floats_as, put_floats, EyesMemory, Picture, Reader, Weights};
-use std::path::Path;
+use super::ears::{self, Ears};
+use crate::picture::{as_bf16, floats_as, put_floats, EyesMemory, Kind, Picture, Reader, Weights};
+use std::path::{Path, PathBuf};
 
 const D: usize = 1152;
 const F: usize = 4304;
@@ -25,31 +26,31 @@ const PART: usize = 1024; // patches they look at per workgroup
 const MLP: usize = 2048; // patches per pass of the wide layers
 const FOURS: usize = 512; // the same where four become one
 
-#[repr(C)] #[derive(Clone, Copy)] struct Norm { x: Ptr, w: Ptr, y: Ptr, n: i32, eps: f32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Mul { w: Ptr, x: Ptr, add: Ptr, y: Ptr, t: i32, k: i32, n: i32, gelu: i32, bias: Ptr }
+#[repr(C)] #[derive(Clone, Copy)] pub(super) struct Norm { pub x: Ptr, pub w: Ptr, pub y: Ptr, pub n: i32, pub eps: f32 }
+#[repr(C)] #[derive(Clone, Copy)] pub(super) struct Mul { pub w: Ptr, pub x: Ptr, pub add: Ptr, pub y: Ptr, pub t: i32, pub k: i32, pub n: i32, pub gelu: i32, pub bias: Ptr }
 #[repr(C)] #[derive(Clone, Copy)] struct Split { x: Ptr, rot: Ptr, q: Ptr, k: Ptr, v: Ptr, n: i32, np: i32, gw: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Look { q: Ptr, k: Ptr, v: Ptr, s: Ptr, p: Ptr, z: Ptr, part: Ptr, o: Ptr, n: i32, np: i32, q0: i32, cnt: i32, parts: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Fold { x: Ptr, y: Ptr, gw: i32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Act { x: Ptr, exact: i32 }
+#[repr(C)] #[derive(Clone, Copy)] pub(super) struct Act { pub x: Ptr, pub exact: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Window { x: Ptr, y: Ptr, gw: i32, pad: i32 }
 
 /// Names in the file, one under the other in memory, inputs, outputs of each; inputs and outputs in memory are filled up to multiples of 32. The file
 /// calls the first matrix of a feed-forward "down" and the second "up".
-type Part = (&'static [&'static str], usize, usize);
+pub(super) type Part = (&'static [&'static str], usize, usize);
 const PARTS: [Part; 4] = [(&["attn_q", "attn_k", "attn_v"], D, D), (&["attn_out"], D, D), (&["ffn_down"], D, F), (&["ffn_up"], F, D)];
 const ENDS: [Part; 7] = [(&["v.patch_embd"], PX, D), (&["v.vit_merger.attn_q", "v.vit_merger.attn_k", "v.vit_merger.attn_v"], D, D), (&["v.vit_merger.attn_out"], D, D),
     (&["v.vit_merger.ds_ffn_up"], 4 * D, F4), (&["v.vit_merger.ds_ffn_down"], F4, D), (&["mm.up"], 4 * D, 4 * D), (&["mm.down"], 4 * D, H)];
 const NORMS: [(&str, usize); 4] = [("v.vit_merger.ln1", D), ("v.vit_merger.ds_ln", 4 * D), ("v.post_ln", D), ("mm.input_norm", 4 * D)];
-const fn full(n: usize) -> usize { n.next_multiple_of(32) }
-const fn rows(p: Part) -> usize { full(p.2) * p.0.len() }
-const fn bytes(p: Part) -> usize { full(p.1) * rows(p) * 2 + rows(p) * 4 }
+pub(super) const fn full(n: usize) -> usize { n.next_multiple_of(32) }
+pub(super) const fn rows(p: Part) -> usize { full(p.2) * p.0.len() }
+pub(super) const fn bytes(p: Part) -> usize { full(p.1) * rows(p) * 2 + rows(p) * 4 }
 /// Matrices and what they add, one after another, then the norms.
 const LAYER: usize = bytes(PARTS[0]) + bytes(PARTS[1]) + bytes(PARTS[2]) + bytes(PARTS[3]) + 4 * D * 4;
 const fn before(part: usize) -> usize { let (mut i, mut at) = (0, 0); while i < part { at += bytes(ENDS[i]); i += 1; } at }
 const TAIL: usize = before(7) + 2 * (D + 4 * D + D + 4 * D) * 4;
 
-pub struct Eyes { w: Weights, places: Vec<f32>, eps: f32, k: Kernels }
-unsafe impl Send for Eyes {}
+pub struct Sight { w: Weights, places: Vec<f32>, eps: f32, k: Kernels }
+unsafe impl Send for Sight {}
 #[derive(Clone, Copy)]
 struct Kernels { norm: Kernel, gemm: Kernel, split: Kernel, dot: Kernel, soft: Kernel, val: Kernel, sum: Kernel, fold: Kernel, act: Kernel, window: Kernel, norm4: Kernel, mean: Kernel }
 
@@ -79,7 +80,7 @@ fn contents(i: usize) -> (Vec<(Vec<String>, Part)>, Vec<(String, usize)>) {
     let of = |parts: &[Part]| parts.iter().map(|p| (p.0.iter().map(|s| name(s)).collect(), *p)).collect();
     if i < LAYERS { (of(&PARTS), vec![(name("ln1"), D), (name("ln2"), D)]) } else { (of(&ENDS), NORMS.map(|(n, k)| (n.to_string(), k)).into()) }
 }
-fn matrix<'a>(g: &'a Gguf, name: &str, p: Part) -> Result<&'a gguf::Tensor, String> {
+pub(super) fn matrix<'a>(g: &'a Gguf, name: &str, p: Part) -> Result<&'a gguf::Tensor, String> {
     let t = g.tensor(&format!("{name}.weight"))?;
     if ![gguf::BF16, gguf::F16].contains(&t.ty) || t.count() != p.1 * p.2 || t.dims.last() != Some(&p.2) { return Err(format!("{name}: unexpected type or size")); }
     Ok(t)
@@ -103,8 +104,8 @@ fn fill(g: &Gguf, i: usize, to: &mut [u8], buf: &mut Aligned) -> Result<(), Stri
     Ok(())
 }
 
-impl Reader for Eyes {
-    fn load(file: &Path, memory: EyesMemory) -> Result<Eyes, String> {
+impl Reader for Sight {
+    fn load(file: &Path, memory: EyesMemory) -> Result<Sight, String> {
         let g = Gguf::open(file)?;
         let int = |k: &str| g.int(&format!("clip.vision.{k}")).unwrap_or(-1) as usize;
         let joins = matches!(g.meta.get("clip.vision.wa_layer_indexes"), Some(gguf::Value::Ints(v)) if v[..] == [JOIN as i64 - 1]);
@@ -122,7 +123,7 @@ impl Reader for Eyes {
         let k = Kernels { norm: k("v_norm"), gemm: k("v_gemm"), split: k("v_split"), dot: k("v_dot"), soft: k("v_soft"), val: k("v_val"), sum: k("v_sum"), fold: k("v_fold"), act: k("v_act"), window: e("e_window"), norm4: e("e_norm4"), mean: e("e_mean") };
         std::mem::forget((theirs, ours));
         let eps = match g.meta.get("clip.vision.attention.layer_norm_epsilon") { Some(gguf::Value::Float(f)) => *f as f32, _ => 1e-6 };
-        Ok(Eyes { w, places, eps, k })
+        Ok(Sight { w, places, eps, k })
     }
     fn room(p: &Picture) -> usize { Room::of(0, p).end as usize }
     fn read(&mut self, pic: &Picture, at: Ptr, main: Stream, copy: Stream, ferry: &Ferry) -> Result<(), String> {
@@ -232,9 +233,24 @@ impl Reader for Eyes {
         Ok(())
     }
 }
-impl Eyes {
+impl Sight {
     /// The four patches of every 2 x 2 of the tiles one after the other: from x to h.
     fn fold(&self, main: Stream, r: &Room, tiles: &[(usize, usize, usize)]) {
         for &(from, across, n) in tiles { let at = (from * D * 4) as Ptr; main.launch(self.k.fold, ((n / 4) as u32, 1), 128, &Fold { x: r.x + at, y: r.h + at, gw: across as i32 }); }
+    }
+}
+
+/// Eyes and ears, as the engine knows them. Each is loaded when there is something for it.
+pub struct Eyes { sight: Option<Sight>, ears: Option<Ears>, file: PathBuf, memory: EyesMemory }
+impl Reader for Eyes {
+    fn load(file: &Path, memory: EyesMemory) -> Result<Eyes, String> { Ok(Eyes { sight: None, ears: None, file: file.into(), memory }) }
+    fn room(p: &Picture) -> usize { if p.kind == Kind::Sound { Ears::room(p) } else { Sight::room(p) } }
+    fn read(&mut self, p: &Picture, at: Ptr, main: Stream, copy: Stream, ferry: &Ferry) -> Result<(), String> {
+        if p.kind == Kind::Sound {
+            if self.ears.is_none() { self.ears = Some(Ears::load(ears::FILE.get().ok_or("there are no ears")?, self.memory)?); }
+            return self.ears.as_mut().unwrap().read(p, at, main, copy, ferry);
+        }
+        if self.sight.is_none() { self.sight = Some(Sight::load(&self.file, self.memory)?); }
+        self.sight.as_mut().unwrap().read(p, at, main, copy, ferry)
     }
 }

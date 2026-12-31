@@ -5,8 +5,10 @@
 #![allow(dead_code)]
 pub mod canvas;
 pub mod chat;
+pub mod ears;
 pub mod eyes;
 pub mod model;
+pub mod sound;
 // what is the same as in Qwen4 35B-A3B
 use crate::qwen4::maths;
 pub mod engine {

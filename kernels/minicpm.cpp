@@ -286,9 +286,8 @@ KERNEL WG(96) void e_window(EWinArgs a) {
     }
 }
 struct ENormArgs { const f32* x; const f32* w; f32* y; i32 n; f32 eps; };  // w = factors, then what is added
-// The norm of four patches in a row.
-KERNEL WG(256) void e_norm4(ENormArgs a) {
-    constexpr int K = 4 * VD, EACH = K / 256;
+template <int K> DEV void norm_of(const ENormArgs& a) {
+    constexpr int EACH = K / 256;
     LDS f32 sums[8];
     const int at = tid() * EACH; const i64 o = (i64)gid() * K + at;
     f32 v[EACH], s = 0;
@@ -302,6 +301,7 @@ KERNEL WG(256) void e_norm4(ENormArgs a) {
 #pragma unroll
     for (int i = 0; i < EACH; ++i) a.y[o + i] = v[i] * r * a.w[at + i] + a.w[K + at + i];
 }
+KERNEL WG(256) void e_norm4(ENormArgs a) { norm_of<4 * VD>(a); } // four patches in a row
 // Adds the mean of four patches in a row to y.
 KERNEL WG(128) void e_mean(ENormArgs a) {
     const i64 m = gid();
@@ -311,4 +311,120 @@ KERNEL WG(128) void e_mean(ENormArgs a) {
         const f32* x = a.x + m * 4 * VD + i;
         a.y[m * VD + i] += (x[0] + x[VD] + x[2 * VD] + x[3 * VD]) * 0.25f;
     }
+}
+
+// ================================================================ ears (src/minicpm/ears.rs)
+// 24 layers of 16 heads over 50 steps a second. Their products run on the reader's v_gemm in qwen4.cpp. All in FP32.
+#define HD 1024
+#define HHD 64                                             // numbers of a head
+#define HMOST 1536                                         // steps that a step may look at: 1500, filled up
+KERNEL WG(256) void h_norm(ENormArgs a) { norm_of<HD>(a); }
+struct HRowArgs { const f32* x; const f32* p; f32* y; i32 n, pad; };
+// Every second step and its two neighbours in a row, for the second convolution; n: steps there are.
+KERNEL WG(256) void h_three(HRowArgs a) {
+    const int t = gid();
+#pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        const int from = 2 * t - 1 + j; const bool in = from >= 0 && from < a.n;
+#pragma unroll
+        for (int i = tid(); i < HD; i += 256) a.y[((i64)t * 3 + j) * HD + i] = in ? a.x[(i64)from * HD + i] : 0.0f;
+    }
+}
+// Adds the learned places.
+KERNEL WG(256) void h_place(HRowArgs a) {
+#pragma unroll
+    for (int i = tid(); i < HD; i += 256) { const i64 at = (i64)gid() * HD + i; a.y[at] = a.x[at] + a.p[at]; }
+}
+KERNEL WG(256) void h_relu(HRowArgs a) {
+#pragma unroll
+    for (int i = tid(); i < 2 * HD; i += 256) { const i64 at = (i64)gid() * 2 * HD + i; a.y[at] = a.x[at] > 0.0f ? a.x[at] : 0.0f; }
+}
+// The mean of five steps is a token.
+KERNEL WG(256) void h_five(HRowArgs a) {
+#pragma unroll
+    for (int i = tid(); i < 2 * HD; i += 256) {
+        const f32* x = a.x + (i64)gid() * 5 * 2 * HD + i;
+        a.y[(i64)gid() * 2 * HD + i] = (x[0] + x[2 * HD] + x[4 * HD] + x[6 * HD] + x[8 * HD]) / 5.0f;
+    }
+}
+// q [step][HD], kv [past + step][keys HD | values HD], y [step][HD]. A step sees all before it and those of its own second: `block` steps, or all if 0.
+struct HLookArgs { const f32* q; const f32* kv; f32* y; i32 n, past, block, pad; };
+// One group for four steps and a head.
+KERNEL WG(256) void h_look(HLookArgs a) {
+    LDS f32 p[4][HMOST];
+    LDS f32 part[8][4];
+    const int t0 = gid() * 4, h = gidy(), l = tid(), all = a.past + a.n;
+    const int own = t0 + 4 > a.n ? a.n - t0 : 4;
+    int ends[4], far = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const int e = a.block ? ((t0 + i) / a.block + 1) * a.block : all;
+        ends[i] = i >= own ? 0 : e < all ? e : all;
+        far = ends[i] > far ? ends[i] : far;
+    }
+    {   // four threads share a key, 16 numbers each
+        const int d = (l & 3) * 16;
+        f32x8 q[4][2];
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+#pragma unroll
+            for (int j = 0; j < 2; ++j) q[i][j] = i < own ? *(const f32x8*)(a.q + (i64)(t0 + i) * HD + h * HHD + d + j * 8) : (f32x8)0.0f;
+        for (int k = l >> 2; k < far; k += 64) {
+            const f32x8* x = (const f32x8*)(a.kv + (i64)k * 2 * HD + h * HHD + d);
+            const f32x8 x0 = x[0], x1 = x[1];
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const f32x8 m = q[i][0] * x0 + q[i][1] * x1;
+                f32 s = m[0] + m[1] + m[2] + m[3] + m[4] + m[5] + m[6] + m[7];
+                s += as_f32(xmask<1>(as_u32(s)));
+                s += as_f32(xmask<2>(as_u32(s)));
+                if ((l & 3) == 0) p[i][k] = s * 0.125f;    // 1 / sqrt(64)
+            }
+        }
+    }
+    barrier();
+    f32 best[4], sum[4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        f32 m = -3.4e38f;
+        for (int k = l; k < ends[i]; k += 256) m = p[i][k] > m ? p[i][k] : m;
+        auto mg = [&](u32 o) { const f32 f = as_f32(o); m = f > m ? f : m; };
+        mg(xmask<1>(as_u32(m))); mg(xmask<2>(as_u32(m))); mg(xmask<4>(as_u32(m))); mg(xmask<8>(as_u32(m))); mg(swap16(as_u32(m)));
+        if ((l & 31) == 0) part[l >> 5][i] = m;
+    }
+    barrier();
+#pragma unroll
+    for (int i = 0; i < 4; ++i) { f32 m = part[0][i];
+#pragma unroll
+        for (int j = 1; j < 8; ++j) m = part[j][i] > m ? part[j][i] : m;
+        best[i] = m; }
+    barrier();
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        f32 s = 0;
+        for (int k = l; k < far; k += 256) { const f32 e = k < ends[i] ? __ocml_exp_f32(p[i][k] - best[i]) : 0.0f; p[i][k] = e; s += e; }
+        s = lane_sum<32>(s);
+        if ((l & 31) == 0) part[l >> 5][i] = s;
+    }
+    barrier();
+#pragma unroll
+    for (int i = 0; i < 4; ++i) { f32 s = 0;
+#pragma unroll
+        for (int j = 0; j < 8; ++j) s += part[j][i];
+        sum[i] = s; }
+    // and now a thread for each number of the four results
+    const int i = l >> 6, d = l & 63;
+    if (i >= own) return;
+    const f32* v = a.kv + HD + h * HHD + d;
+    f32 o = 0;
+    int k = 0;
+    for (; k + 8 <= far; k += 8) {
+        f32 x[8];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) x[j] = v[(i64)(k + j) * 2 * HD];
+#pragma unroll
+        for (int j = 0; j < 8; ++j) o += p[i][k + j] * x[j];
+    }
+    for (; k < far; ++k) o += p[i][k] * v[(i64)k * 2 * HD];
+    a.y[(i64)(t0 + i) * HD + h * HHD + d] = o / sum[i];
 }

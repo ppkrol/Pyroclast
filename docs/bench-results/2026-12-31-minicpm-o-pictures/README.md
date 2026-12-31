@@ -1,6 +1,6 @@
 # MiniCPM-o 5.5: pictures
 
-The picture reader (`vision/MiniCPM-o-5_5-vision-F16.gguf`), how a picture is cut up, and where its tokens stand. Hearing and speech are not supported yet. The language model alone:
+The picture reader (`vision/MiniCPM-o-5_5-vision-F16.gguf`), how a picture is cut up, and where its tokens stand. Hearing came after this page: [2026-12-31-minicpm-o-sound](../2026-12-31-minicpm-o-sound). The language model alone:
 [2026-12-31-minicpm-o-text](../2026-12-31-minicpm-o-text).
 
 **Machine:** Radeon RX 7900 XTX (24 GB, driver 32.0.32029.2010), Ryzen 7 5800X3D, 64 GB DDR4-3000, Windows 11, ROCm 10.2. No other card was tried.

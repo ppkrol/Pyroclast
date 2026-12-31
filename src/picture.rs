@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Whose picture reader a picture is prepared for.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Nemo, Qwen, Muse, Deep, Gemma, MiniCpm }
+pub enum Kind { Nemo, Qwen, Muse, Deep, Gemma, MiniCpm, /// no picture but a recording, for MiniCPM-o
+    Sound }
 impl Kind {
     pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type").or(g.meta.get("clip.vision.projector_type")) { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), Some(gguf::Value::Str(s)) if s == b"muse-glimmer-1.5" => Some(Kind::Muse), Some(gguf::Value::Str(s)) if s == b"deepseek41v" => Some(Kind::Deep), Some(gguf::Value::Str(s)) if s == b"gemma4v" => Some(Kind::Gemma), Some(gguf::Value::Str(s)) if s == b"minicpmo5" => Some(Kind::MiniCpm), _ => None } }
     pub fn for_model(f: crate::tok::Family) -> Kind { match f { crate::tok::Family::Tekken => Kind::Nemo, crate::tok::Family::Qwen => Kind::Qwen, crate::tok::Family::MiniCpm => Kind::MiniCpm, crate::tok::Family::Muse => Kind::Muse, crate::tok::Family::DeepSeek => Kind::Deep, crate::tok::Family::Gemma => Kind::Gemma } }
@@ -47,11 +48,11 @@ impl EyesMemory {
             EyesMemory::Auto => free.is_none_or(|free| free >= need.saturating_add(RAM_SPARE)),
         }
     }
-    pub fn say(self, need: usize, ram: bool) {
+    pub fn say(self, what: &str, need: usize, ram: bool) {
         let gib = need as f64 / (1u64 << 30) as f64;
-        if ram { eprintln!("  picture reader in RAM ({gib:.1} GiB)"); }
-        else if self == EyesMemory::Auto { eprintln!("  RAM is short: picture reader ({gib:.1} GiB) is read from the file on demand"); }
-        else { eprintln!("  picture reader ({gib:.1} GiB) is read from the file on demand"); }
+        if ram { eprintln!("  {what} in RAM ({gib:.1} GiB)"); }
+        else if self == EyesMemory::Auto { eprintln!("  RAM is short: {what} ({gib:.1} GiB) is read from the file on demand"); }
+        else { eprintln!("  {what} ({gib:.1} GiB) is read from the file on demand"); }
     }
 }
 const RAM_SPARE: usize = 512 << 20;
@@ -61,7 +62,8 @@ enum Home { Ram { w: *mut u8, locked: bool }, File { g: Gguf, piece: Vec<u8>, bu
 /// A reader's weights, wherever `EyesMemory` puts them: `layers` pieces of `layer` bytes, then one of `tail`.
 pub struct Weights { home: Home, fill: Fill, layers: usize, layer: usize, tail: usize }
 impl Weights {
-    pub fn load(file: &Path, memory: EyesMemory, [layers, layer, tail]: [usize; 3], fill: Fill) -> Result<Weights, String> {
+    pub fn load(file: &Path, memory: EyesMemory, sizes: [usize; 3], fill: Fill) -> Result<Weights, String> { Weights::of("picture reader", file, memory, sizes, fill) }
+    pub fn of(what: &str, file: &Path, memory: EyesMemory, [layers, layer, tail]: [usize; 3], fill: Fill) -> Result<Weights, String> {
         let size = (layers * layer + tail).next_multiple_of(4096);
         let mut w = if memory.in_ram(size) { mem::big_host(size) } else { Err(String::new()) };
         if let (Err(e), EyesMemory::Ram) = (&w, memory) { return Err(e.clone()); }
@@ -85,7 +87,7 @@ impl Weights {
             }
             Err(_) => Home::File { g: Gguf::open_cached(file)?, piece: vec![0; layer.max(tail)], buf: Aligned::new() },
         };
-        memory.say(size, w.is_ok());
+        memory.say(what, size, w.is_ok());
         Ok(Weights { home, fill, layers, layer, tail })
     }
     /// Sends piece `i` to `to`. If reading it from the file fails, both streams have come to rest when the error is returned.
@@ -278,6 +280,12 @@ pub fn base64(s: &str) -> Result<Vec<u8>, String> {
 
 /// The picture behind a data: URL (or bare base64).
 pub fn from_url(kind: Kind, url: &str) -> Result<Arc<Picture>, String> {
+    if let Some(d) = url.strip_prefix("data:audio/").filter(|_| kind == Kind::MiniCpm) {
+        let data = d.split_once(',').filter(|x| x.0.ends_with(";base64")).ok_or("a data: URL of a recording must be in base64")?.1;
+        let mut h = DefaultHasher::new();
+        data.hash(&mut h);
+        return Ok(Arc::new(Picture::sound(h.finish(), &crate::minicpm::sound::open(&base64(data).map_err(|_| "the recording's base64 text is damaged")?)?)?));
+    }
     if url.starts_with("http:") || url.starts_with("https:") || url.starts_with("file:") { return Err("pictures must come along as a data: URL; this server does not fetch links".into()); }
     let data = match url.strip_prefix("data:") { None => url, Some(d) => match d.split_once(',') { Some((head, d)) if head.ends_with(";base64") => d, _ => return Err("a data: URL of a picture must be in base64".into()) } };
     let mut h = DefaultHasher::new();
@@ -499,6 +507,10 @@ impl Picture {
         let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)?, _ => muse_grid(img.w, img.h) };
         Ok(Picture { kind, id, gw, gh, fine: (gw * 2, gh * 2), canvas: None, patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), _ => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
     }
+    /// A picture that is cut up already, or a recording: `tokens` in a row, made of `fine` pieces.
+    pub fn ready(kind: Kind, id: u64, tokens: usize, fine: usize, patches: Vec<f32>) -> Picture { Picture { kind, id, gw: tokens, gh: 1, fine: (fine, 1), canvas: None, patches: Mutex::new(patches), seen: OnceLock::new() } }
+    /// MiniCPM-o: the stretches of tokens that were seen or heard: where each begins among the tokens and in `seen`, and how long it is.
+    pub fn runs(&self) -> Vec<(usize, usize, usize)> { self.canvas.as_ref().map_or(vec![(0, 0, self.tokens())], |c| c.seen().collect()) }
     /// MiniCPM-o: patches across and down of the overview and of every tile.
     pub fn tiles(&self) -> Vec<(usize, usize)> { self.canvas.as_ref().map_or(vec![], |c| c.tiles.iter().map(|t| (t.0 * 4, t.1 * 4)).collect()) }
     pub fn take_patches(&self) -> Vec<f32> { std::mem::take(&mut *self.patches.lock().unwrap()) }
@@ -516,7 +528,7 @@ impl Picture {
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.tokens() as u64).map(|i| {
             let x = (self.id ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse | Kind::Deep | Kind::Gemma => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32, Kind::MiniCpm => canvas::stand_in(&self.canvas.as_ref().unwrap().cells[i as usize], x) }
+            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse | Kind::Deep | Kind::Gemma => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32, Kind::MiniCpm => canvas::stand_in(&self.canvas.as_ref().unwrap().cells[i as usize], x), Kind::Sound => canvas::heard(x) }
         })
     }
     /// What the model gets instead of token embeddings, H values per token (for MiniCPM-o without its marks); after `Eyes::read`.
@@ -835,7 +847,7 @@ pub fn see(reader: &Path, file: &str, out: Option<&str>, card: Option<usize>, me
         Some(Kind::Deep) => see_with::<crate::deepseek::eyes::Eyes>(Kind::Deep, reader, file, out, card, memory),
         Some(Kind::Gemma) => see_with::<crate::gemma::eyes::Eyes>(Kind::Gemma, reader, file, out, card, memory),
         Some(Kind::MiniCpm) => see_with::<crate::minicpm::eyes::Eyes>(Kind::MiniCpm, reader, file, out, card, memory),
-        None => Err(format!("{} is not a picture reader for these models", reader.display())),
+        None | Some(Kind::Sound) => Err(format!("{} is not a picture reader for these models", reader.display())),
     }
 }
 /// Whether `need` more bytes fit on the card beside `used` GiB, with some left for Windows.

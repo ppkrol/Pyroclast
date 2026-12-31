@@ -310,13 +310,13 @@ impl Engine {
         for (i, &id) in ids.iter().enumerate() { unsafe { *self.h_ids.add(i) = word(id) }; }
         // a picture's marks are words of their own
         for (at, p) in &self.pictures {
-            let cells = &p.canvas.as_ref().expect("a picture for this model").cells;
+            let Some(cells) = p.canvas.as_ref().map(|c| &c.cells) else { continue }; // a recording has none
             for x in pos.max(*at)..(pos + t).min(at + cells.len()) { if cells[x - at].mark != 0 { unsafe { *self.h_ids.add(x - pos) = cells[x - at].mark }; } }
         }
         self.place_tokens(ids);
         s.launch(mk.words, (t as u32, 1), (H / 32) as u32, &WordA { table: m.words, ids: p(self.h_ids), h: self.sc.h });
         for (at, p) in &self.pictures {
-            for (first, had, n) in p.canvas.iter().flat_map(|c| c.seen()) {
+            for (first, had, n) in p.runs() {
                 let (from, to) = (pos.max(at + first), (pos + t).min(at + first + n));
                 if from >= to { continue; }
                 s.sync(); // what the reader saw takes the place of the words

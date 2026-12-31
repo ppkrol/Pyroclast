@@ -1617,6 +1617,8 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
     }
     /// Feeds tokens through the decode path, `n` per pass, without sampling. With `logits`, returns them for every token.
     pub fn feed(&mut self, ids: &[u32], n: usize, mut logits: Option<&mut dyn FnMut(&[f32])>) {
+        // a stand-in would make the card read far behind the table of words, and Windows reset the driver
+        assert!(ids.iter().all(|&t| word(t) == t), "pictures and recordings are read as a block, not token by token");
         self.finish_swap();
         self.service(true);
         for c in ids.chunks(16 * n) {

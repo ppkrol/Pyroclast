@@ -318,6 +318,27 @@ if h["vision"]:
     check("a picture from a tool", "green" in s["text"].lower(), s["text"][:60])
 check("damaged pictures and links get error 400", not h["vision"] or [post({"messages": [say({"type": "image_url", "image_url": {"url": x}}, "?")]})[0] for x in ("data:image/png;base64,AAAA", "https://example.com/a.png")] == [400] * 2)
 
+# recordings: --speech FILE.wav=WORD (twice, for two recordings of speech with a word that is said in each)
+wav = lambda b, form="wav": {"type": "input_audio", "input_audio": {"data": base64.b64encode(b).decode(), "format": form}}
+speech = [sys.argv[i + 1].rsplit("=", 1) for i, x in enumerate(sys.argv[:-1]) if x == "--speech"]
+if h.get("audio") and len(speech) >= 2:
+    (one, w1), (two, w2) = [(wav(open(f, "rb").read()), w.lower()) for f, w in speech[:2]]
+    write = "Transcribe this recording word for word."
+    a = stream({"messages": [say(one, write)], "temperature": 0})
+    check("hears a recording", w1 in a["text"].lower() and "<|" not in a["text"], f"{a['usage']['prompt_tokens']} tokens in {a['timings']['prompt_ms']:.0f} ms: " + a["text"][:80])
+    a2 = stream({"messages": [say(one, write), {"role": "assistant", "content": a["text"], "reasoning_content": a["think"]}, u("Repeat only the first three words of it.")], "temperature": 0})
+    check("goes on talking about a recording without hearing it again", unread(a2) < 40 and a["text"].lower().split()[0] in a2["text"].lower(), f"read {unread(a2)} of {a2['usage']['prompt_tokens']} tokens: {a2['text'][:60]}")
+    b = stream({"messages": [say(two, write)], "temperature": 0})
+    check("another recording is not mixed up with it", w2 in b["text"].lower() and w1 not in b["text"].lower(), b["text"][:80])
+    both = stream({"messages": [say("First:", one, "Second:", two, f"In which of the two recordings, first or second, does someone say '{w2}'? One word.")], "temperature": 0})
+    check("two recordings in one message", "second" in both["text"].lower(), both["text"][:60])
+    if h["vision"]:
+        c = stream({"messages": [say(disc, two, "Which colour is the shape in the picture? And transcribe the recording.")], "temperature": 0}); t = c["text"].lower()
+        check("a picture and a recording in one message", "green" in t and w2 in t, c["text"][:100].replace("\n", " "))
+elif h.get("audio"): print("        (recordings are not checked: give two with --speech FILE.wav=WORD)")
+if h.get("audio"):
+    check("damaged recordings, other formats and links get error 400", [post({"messages": [say(x, "?")]})[0] for x in (wav(b"RIFF1234"), wav(b"ID3", "mp3"), {"type": "audio_url", "audio_url": {"url": "https://example.com/a.wav"}}, {"type": "input_audio"})] == [400] * 4)
+
 # a client that leaves: while writing, and while a long prompt is read
 def leave(body, wait):
     k = http.client.HTTPConnection("127.0.0.1", 8083); k.request("POST", "/v1/chat/completions", json.dumps({**body, "stream": True}), {"Content-Type": "application/json"}); time.sleep(wait)

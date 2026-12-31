@@ -59,6 +59,9 @@ pub mod mini {
     pub const SLICE_END: u32 = 248089;
     pub const IMAGE_ID: u32 = 248090;
     pub const IMAGE_ID_END: u32 = 248091;
+    pub const SOUND: u32 = 248070;
+    pub const SOUND_END: u32 = 248071;
+    pub const SPOKEN: u32 = 248101; // what it says aloud is over
 }
 pub mod muse {
     pub const BEGIN: u32 = 200000;
@@ -187,7 +190,7 @@ impl Tokenizer {
                 for (id, want) in [(qwen::END_OF_TEXT, "<|endoftext|>"), (qwen::START, "<|im_start|>"), (qwen::END, "<|im_end|>"), (qwen::SEE, "<|vision_start|>"), (qwen::SEE_END, "<|vision_end|>"), (qwen::IMG, "<|image_pad|>"), (qwen::CALL, "<tool_call>"), (qwen::CALL_END, "</tool_call>"), (qwen::THINK, "<think>"), (qwen::THINK_END, "</think>")] {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this Qwen tokenizer is not supported")); }
                 }
-                if family == Family::MiniCpm { for (id, want) in [(mini::LINE, "\u{10a}"), (mini::IMAGE, "<image>"), (mini::IMAGE_END, "</image>"), (mini::SLICE, "<slice>"), (mini::SLICE_END, "</slice>"), (mini::IMAGE_ID, "<image_id>"), (mini::IMAGE_ID_END, "</image_id>")] {
+                if family == Family::MiniCpm { for (id, want) in [(mini::LINE, "\u{10a}"), (mini::IMAGE, "<image>"), (mini::IMAGE_END, "</image>"), (mini::SLICE, "<slice>"), (mini::SLICE_END, "</slice>"), (mini::IMAGE_ID, "<image_id>"), (mini::IMAGE_ID_END, "</image_id>"), (mini::SOUND, "<|audio_start|>"), (mini::SOUND_END, "<|audio_end|>"), (mini::SPOKEN, "<|tts_eos|>")] {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want:?}: this MiniCPM tokenizer is not supported")); }
                 } }
                 (0..qwen::END_OF_TEXT, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL })
@@ -256,8 +259,9 @@ impl Tokenizer {
     }
     pub fn bytes(&self, id: u32) -> &[u8] { self.bytes.get(id as usize).map_or(&[], |b| b) }
     pub fn is_special(&self, id: u32) -> bool { !self.usual.contains(&id) }
-    /// Whether the model ends its answer with this token. Gemma also stops where it waits for the results of its tool calls.
-    pub fn over(&self, id: u32) -> bool { id == self.c.eos || self.family == Family::Gemma && matches!(id, gemma::EOS | gemma::RESULT) }
+    /// Whether the model ends its answer with this token. Gemma also stops where it waits for the results of its tool calls,
+    /// and MiniCPM-o ends what it might have said aloud with a mark of its own.
+    pub fn over(&self, id: u32) -> bool { id == self.c.eos || self.family == Family::Gemma && matches!(id, gemma::EOS | gemma::RESULT) || self.family == Family::MiniCpm && id == mini::SPOKEN }
     /// The ordinary tokens; all others are control tokens.
     pub fn usual(&self) -> std::ops::Range<u32> { self.usual.clone() }
     pub fn len(&self) -> usize { self.bytes.len() }

@@ -21,7 +21,7 @@ fn model(sh: &Shared) -> (&str, &'static str) {
 }
 fn model_details(sh: &Shared) -> String {
     let ctx = sh.ready.get().map_or(0, |x| x.1);
-    let input = if sh.sees.load(SeqCst) { "[\"text\",\"image\"]" } else { "[\"text\"]" };
+    let input = match (sh.sees.load(SeqCst), sh.hears.load(SeqCst)) { (true, true) => "[\"text\",\"image\",\"audio\"]", (true, false) => "[\"text\",\"image\"]", (false, true) => "[\"text\",\"audio\"]", _ => "[\"text\"]" };
     format!("{{\"id\":{},\"object\":\"model\",\"created\":0,\"owned_by\":\"pyroclast\",\"context_length\":{ctx},\"max_model_len\":{ctx},\"meta\":{{\"n_ctx\":{ctx}}},\"architecture\":{{\"input_modalities\":{input},\"output_modalities\":[\"text\"]}}}}", q(model(sh).0))
 }
 const KINDS: [(Family, &str); 6] = [(Family::Tekken, "nemochonk"), (Family::Qwen, "qwen4"), (Family::Muse, "muse"), (Family::DeepSeek, "deepseek"), (Family::Gemma, "gemma"), (Family::MiniCpm, "minicpm")];
@@ -69,6 +69,7 @@ pub struct Shared {
     serial: AtomicU64,
     memory: Mutex<prompt::Memory>,
     sees: AtomicBool, // there is a picture reader
+    hears: AtomicBool, // and ears
     kind: AtomicUsize, // which of KINDS
     /// the model's name, with its quantization
     name: String,
@@ -84,7 +85,7 @@ pub struct Shared {
 }
 impl Shared {
     fn new(name: String, kind: usize, hosts: Vec<String>, https_host: Option<String>, ports: Vec<u16>, open: bool, drawn: Drawn) -> Shared {
-        Shared { drawn, ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), front: AtomicUsize::new(0), tokens: AtomicU64::new(0), read_tokens: AtomicU64::new(0), read_us: AtomicU64::new(0), wrote_tokens: AtomicU64::new(0), wrote_us: AtomicU64::new(0), cached: AtomicU64::new(0), just_read: AtomicU64::new(0), just_wrote: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), kind: AtomicUsize::new(kind), name, album: Album::default(), words: OnceLock::new(), asks: Mutex::default(), files: AtomicBool::new(false), hosts, https_host, ports, open: AtomicBool::new(open), lan: (!open).then(Mutex::default) }
+        Shared { drawn, ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), front: AtomicUsize::new(0), tokens: AtomicU64::new(0), read_tokens: AtomicU64::new(0), read_us: AtomicU64::new(0), wrote_tokens: AtomicU64::new(0), wrote_us: AtomicU64::new(0), cached: AtomicU64::new(0), just_read: AtomicU64::new(0), just_wrote: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), hears: AtomicBool::new(false), kind: AtomicUsize::new(kind), name, album: Album::default(), words: OnceLock::new(), asks: Mutex::default(), files: AtomicBool::new(false), hosts, https_host, ports, open: AtomicBool::new(open), lan: (!open).then(Mutex::default) }
     }
     /// The slots as JSON; none with one slot, where the other numbers say it all.
     fn agents(&self) -> String {
@@ -109,7 +110,7 @@ impl Shared {
         self.active.load(SeqCst).saturating_sub(run)
     }
 }
-struct Job { seen: usize, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool>, return_progress: bool }
+struct Job { seen: String, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool>, return_progress: bool }
 #[derive(Clone, Copy)]
 struct Progress { total: usize, cache: usize, processed: usize, time_ms: f64 }
 enum Event { Piece(Piece), Progress(Progress), Done(Report), Failed(String) }
@@ -152,7 +153,8 @@ impl Report {
 }
 
 /// What the server does besides answering. `turns`: how prompts and answers share the time with --slots. `keeper`: chats on the SSD. `progress`: how often it says how fast it is.
-pub struct Extras { pub turns: Turns, pub keeper: Option<Keeper>, pub files: bool, pub progress: Option<Duration> }
+pub struct Extras { /// MiniCPM-o hears recordings
+    pub hears: bool, pub turns: Turns, pub keeper: Option<Keeper>, pub files: bool, pub progress: Option<Duration> }
 /// While a prompt is read in portions, the others write on in between (--turns). Today's way favours the prompt.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Turns { Reading, Even, Writing }
@@ -188,6 +190,8 @@ impl Server {
     pub fn run(self, mut e: Box<dyn Engine>, tk: Tokenizer, eyes: Option<std::path::PathBuf>, mut x: Extras) {
         self.shared.files.store(x.files, SeqCst);
         self.shared.sees.store(eyes.is_some(), SeqCst);
+        self.shared.hears.store(x.hears, SeqCst);
+        let eyes = eyes.or(crate::minicpm::ears::FILE.get().filter(|_| x.hears).cloned()); // what the engine asks for is there if either is
         self.shared.kind.store(kind(tk.family), SeqCst);
         let tk = Arc::new(tk);
         self.shared.vram_experts.store(e.vram_experts(), SeqCst);
@@ -213,9 +217,9 @@ impl Server {
                 let texts = s.spawn(|| sources.of(&tk, &job.ids));
                 let _over = x.progress.map(|every| {         // the thread ends when this is dropped
                     let (over, end) = sync_channel::<()>(0);
-                    let (n, pictures) = (job.ids.len(), job.seen);
+                    let (n, seen) = (job.ids.len(), job.seen.clone());
                     s.spawn(move || while end.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
-                        println!("{}   reading {n} tokens{}: {:.1} s", clock(), if pictures > 0 { format!(", {pictures} picture(s)") } else { String::new() }, t.elapsed().as_secs_f64());
+                        println!("{}   reading {n} tokens{}: {:.1} s", clock(), if seen.is_empty() { seen.clone() } else { format!(", {seen}") }, t.elapsed().as_secs_f64());
                     });
                     over
                 });
@@ -433,7 +437,7 @@ impl Pace {
     }
 }
 /// An answer that is being written, as its reader sees it.
-struct Talk { pace: Pace, job: Job, a: Answer, muse: bool, slot: Option<usize>, cached: usize, swapped: bool, pictures: usize, read_ms: f64, n: usize, over: bool, first: Instant, thinking: bool, thought: usize, out: Vec<Piece>, wrote: Vec<u32>, said: (String, String, Vec<(String, String)>) }
+struct Talk { pace: Pace, job: Job, a: Answer, muse: bool, slot: Option<usize>, cached: usize, swapped: bool, read_ms: f64, n: usize, over: bool, first: Instant, thinking: bool, thought: usize, out: Vec<Piece>, wrote: Vec<u32>, said: (String, String, Vec<(String, String)>) }
 impl Talk {
     fn new(mut job: Job, tk: &Tokenizer, cached: usize, swapped: bool, read_ms: f64, progress: Option<Duration>) -> Talk {
         let (stops, tools, schemas) = (std::mem::take(&mut job.stops), std::mem::take(&mut job.tools), std::mem::take(&mut job.schemas));
@@ -444,10 +448,12 @@ impl Talk {
             Family::Gemma => Answer::gemma(&job.start, stops, job.one_call, tools, schemas, job.begun.contains(&tk.c.think)),
             Family::Tekken => Answer::new(&job.start, stops, job.one_call, tools),
         };
-        Talk { pace: Pace::new(progress, Instant::now()), a, muse: tk.family == Family::Muse, slot: None, cached, swapped, pictures: job.seen, read_ms, n: 0, over: false, first: Instant::now(), thinking: within_thought(&job.ids, &job.begun, tk), thought: 0, out: vec![], wrote: std::mem::take(&mut job.begun), said: Default::default(), job }
+        Talk { pace: Pace::new(progress, Instant::now()), a, muse: tk.family == Family::Muse, slot: None, cached, swapped, read_ms, n: 0, over: false, first: Instant::now(), thinking: within_thought(&job.ids, &job.begun, tk), thought: 0, out: vec![], wrote: std::mem::take(&mut job.begun), said: Default::default(), job }
     }
     /// Takes the next token. Whether the answer goes on.
     fn token(&mut self, id: u32, tk: &Tokenizer, sh: &Shared) -> bool {
+        // it has two marks for the end of an answer; the one of its voice stays in the chat before the usual one, as the authors' code has it
+        let id = if tk.family == Family::MiniCpm && tk.over(id) && id != tk.c.eos { self.wrote.push(id); tk.c.eos } else { id };
         if self.n == 0 { self.first = Instant::now(); }
         self.n += 1;
         if let Some(s) = self.slot { sh.lanes[s].written.store(self.n, Relaxed); }
@@ -480,7 +486,7 @@ impl Talk {
             if self.pace.every.is_some() && r.prompt > r.cached { format!(" ({:.0} tok/s)", (r.prompt - r.cached) as f64 / (r.read_ms / 1000.0).max(1e-9)) } else { String::new() },
             if self.swapped { " (conversation restored)" } else { "" }, n.saturating_sub(1) as f64 / (r.write_ms / 1000.0).max(1e-9), n as f64 / told.passes.max(1) as f64,
             if experts { format!(", {:.0}% of experts in VRAM", 100.0 * (1.0 - told.cold as f64 / told.lookups.max(1) as f64)) } else { String::new() },
-            if self.pictures > 0 { format!(" | {} picture(s)", self.pictures) } else { String::new() }, rules.map_or(String::new(), |r| r.told()), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
+            if job.seen.is_empty() { String::new() } else { format!(" | {}", job.seen) }, rules.map_or(String::new(), |r| r.told()), if job.cancel.load(SeqCst) { "cancelled" } else { finish });
         let _ = job.to.send(match told.fault { Some(why) => Event::Failed(why.into()), None => Event::Done(r) });
     }
 }
@@ -654,7 +660,7 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
                 // `arch` and `shim` are what opencode's engine-switch plugin and engines\nemochonk.ps1 look for
                 let (code, status, ctx) = sh.ready.get().map_or((503, "\"loading\",\"message\":\"loading model\",\"error\":{\"message\":\"Loading model\",\"type\":\"server_error\"}", 0), |x| (200, "\"ok\"", x.1));
                 let (name, arch) = model(sh);
-                let b = format!("{{\"status\":{status},\"engine\":\"pyroclast\",\"version\":\"{}\",\"model\":\"{name}\",\"arch\":\"{arch}\",\"shim\":\"{arch}-tools\",\"tools\":true,\"vision\":{},\"max_ctx\":{ctx},\"vram_experts\":{},\"total_experts\":{},\"lan\":{},\"lan_control\":{}}}", crate::VERSION, sh.sees.load(SeqCst), sh.vram_experts.load(SeqCst), sh.all_experts.load(SeqCst), sh.open.load(SeqCst), sh.lan.is_some());
+                let b = format!("{{\"status\":{status},\"engine\":\"pyroclast\",\"version\":\"{}\",\"model\":\"{name}\",\"arch\":\"{arch}\",\"shim\":\"{arch}-tools\",\"tools\":true,\"vision\":{},\"audio\":{},\"max_ctx\":{ctx},\"vram_experts\":{},\"total_experts\":{},\"lan\":{},\"lan_control\":{}}}", crate::VERSION, sh.sees.load(SeqCst), sh.hears.load(SeqCst), sh.vram_experts.load(SeqCst), sh.all_experts.load(SeqCst), sh.open.load(SeqCst), sh.lan.is_some());
                 reply(&mut s, Some(&rq), code, &b)?
             }
             ("GET", "/stats") => {
@@ -678,7 +684,7 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
             }
             ("GET", "/props") => {
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
-                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":false}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst)))?
+                reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":{}}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst), sh.hears.load(SeqCst)))?
             }
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs, false)? { true => {} false => return Ok(()) },
             ("POST", "/responses") => match chat(&mut s, &rq, sh, jobs, true)? { true => {} false => return Ok(()) },
@@ -769,8 +775,13 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     let form = form(b).map_err(bad)?;
     let sp = sampling(b, tk.family, prompt::thinks(b, tk), sh.drawn).map_err(bad)?;
     let stops: Vec<String> = match b.get("stop") { Some(J::Str(s)) => vec![s.clone()], Some(J::Arr(a)) => a.iter().filter_map(|s| s.str()).map(|s| s.to_string()).collect(), _ => vec![] };
-    let look = |url: &str| sh.album.get(Kind::for_model(tk.family), url);
-    let p = prompt::build(b, tk, &sh.memory.lock().unwrap(), if sh.sees.load(SeqCst) { Some(&look) } else { None }).map_err(bad)?;
+    let (sees, hears) = (sh.sees.load(SeqCst), sh.hears.load(SeqCst));
+    let look = |url: &str| match url.starts_with("data:audio/") {
+        true if !hears => Err("the ears of this model are not installed, so it cannot hear recordings".to_string()),
+        false if !sees => Err("the picture reader is not installed, so this model cannot see pictures".to_string()),
+        _ => sh.album.get(Kind::for_model(tk.family), url),
+    };
+    let p = prompt::build(b, tk, &sh.memory.lock().unwrap(), if sees || hears { Some(&look) } else { None }).map_err(bad)?;
     let rules = match form {
         form if tk.family == Family::Muse && (form.is_some() && p.start == prompt::Start::Text || p.start == prompt::Start::ToolName) => {
             let within = crate::muse::chat::within(&p.ids);
@@ -819,6 +830,11 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     Ok((p, sp, stops.into_iter().filter(|s| !s.is_empty()).collect(), max, rules))
 }
 
+/// What comes along with a request, for the log.
+fn attached(all: &[(usize, Arc<Picture>)]) -> String {
+    let sounds = all.iter().filter(|p| p.1.kind == Kind::Sound).count();
+    [(all.len() - sounds, "picture(s)"), (sounds, "recording(s)")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", ")
+}
 /// Returns whether the connection can be used again.
 fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, responses: bool) -> std::io::Result<bool> {
     let _active = Count::new(&sh.active);
@@ -838,7 +854,7 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, respon
     let (to, events) = channel();
     let stream = b.get("stream").is_some_and(|x| x.is_true());
     let return_progress = !responses && stream && b.get("return_progress").is_some_and(|x| x.is_true());
-    if jobs.send(Job { seen: p.pictures.len(), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone(), return_progress }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
+    if jobs.send(Job { seen: attached(&p.pictures), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone(), return_progress }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
     let r = if responses { answer(s, rq, &events, &mut crate::responses::Writer::new(stream, id.rsplit("pyro").next().unwrap_or(&id), made, &model)) }
         else if stream { streamed(s, rq, &b, &events, &id, made, &model) } else { whole(s, rq, &events, &id, made, &model) };
     if !matches!(r, Ok(Some(_))) { cancel.store(true, SeqCst); } // the client left or cannot be written to

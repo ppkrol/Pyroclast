@@ -83,16 +83,20 @@ const FAR: usize = 510;
 /// The stand-in for a token in the text: where it is on the canvas, and 13 bits of `hash`, which tell pictures apart.
 pub fn stand_in(c: &Cell, hash: u64) -> u32 { 1 << 31 | ((c.row + 1) as u32) << 22 | ((c.col + 1) as u32) << 13 | (hash >> 51) as u32 }
 
-/// Positions, token by token. Text counts on by one. All tokens of a picture stand at the same time, and beside it at their row and column;
+/// The same for a token of a recording. It stands in the text like a word, one behind the other; no row is that far down.
+pub fn heard(hash: u64) -> u32 { 1 << 31 | 511 << 22 | (hash >> 42) as u32 }
+
+/// Positions, token by token. Text counts on by one, and so do recordings. All tokens of a picture stand at the same time, and beside it at their row and column;
 /// the text after it goes on behind its longer side.
 #[derive(Clone, Copy, Default)]
 pub struct Cursor { next: u32, within: bool, wide: u32 }
 impl Cursor {
     /// Time, and how far row and column are from it: 16 bits each, with a sign.
     pub fn step(&mut self, id: u32) -> [u32; 2] {
+        let word = id >> 31 == 0 || id >> 22 & 511 == 511;
         let (row, col) = ((id >> 22 & 511) as i32 - 1, (id >> 13 & 511) as i32 - 1);
-        if id >> 31 == 0 || row < 0 { *self = Cursor { next: self.next(), within: false, wide: 0 }; }
-        if id >> 31 == 0 { self.next += 1; return [self.next - 1, 0]; }
+        if word || row < 0 { *self = Cursor { next: self.next(), within: false, wide: 0 }; }
+        if word { self.next += 1; return [self.next - 1, 0]; }
         self.within = true;
         self.wide = self.wide.max(row.max(col).max(0) as u32);
         let low = |x: i32| (if self.next == 0 { x.max(0) } else { x }) as u16 as u32; // there is nothing before 0
@@ -143,5 +147,14 @@ mod tests {
             assert!(seen.iter().all(|&(at, _, n)| v.cells[at..at + n].iter().all(|c| c.mark == 0) && v.cells[at - 1].mark != 0 && v.cells[at + n].mark != 0));
         }
         assert!(Canvas::new(&cut(100_000, 10)).is_err());
+    }
+    /// A recording's tokens count on like words, also right behind a picture.
+    #[test]
+    fn recordings_stand_like_words() {
+        let mut c = Cursor::default();
+        assert_eq!([5, heard(u64::MAX), heard(0), 6].map(|t| c.step(t)), [[0, 0], [1, 0], [2, 0], [3, 0]]);
+        for cell in [Cell { row: -1, col: -1, mark: IMAGE }, Cell { row: 0, col: 0, mark: 0 }, Cell { row: 1, col: 2, mark: IMAGE_END }] { assert_eq!(c.step(stand_in(&cell, 7))[0], 4); }
+        assert_eq!(c.step(heard(1)), [7, 0]);
+        assert_eq!(c.next(), 8);
     }
 }

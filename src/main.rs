@@ -53,7 +53,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
                   [--lan on|off]                                     other devices in this PC's network may use it too (default off); the page can switch it while a model runs
                   [--progress SEC]                                   print the speed every SEC seconds while reading and writing (default 0: only at the end)
   pyroclast ui [--port 8090] [--browser off] [--models DIR]           a page in the browser: start and stop models, settings, chat (also without the word ui)
-  pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
+  pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--sound FILE.wav] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
   pyroclast check [--at 60,3000] [--n 12] [--text FILE]               do both paths give the same answers?
@@ -62,6 +62,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast profile                                                  time of every decode kernel
   pyroclast tokens TEXT | --file FILE                                token ids
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
+  pyroclast hear FILE.wav [--out FILE] [--live on]                   hears one recording with the ears of MiniCPM-o alone, whole or second by second
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
@@ -69,6 +70,7 @@ Common: --model nemochonk|qwen4|muse|gemma-31b-qat|gemma-26b-qat|DIR  --ple FILE
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --ssd auto|on|off (whether the rarest experts may stay on the SSD: if they fit nowhere else, for a longer context too, or never)
         --table auto|ram|disk (Qwen4: whether its word table for the layers lies in RAM or stays on the SSD)
+        --ears FILE|off (the ears of MiniCPM-o; found by themselves beside the model or in its folder `audio`)
         --eyes-memory auto|ram|file (picture reader in RAM by default; file streams it from the GGUF when RAM is short)
         --threads N (default: the processor's cores, at most 16; more only if there are more cores)  --simd avx2|avx512 (default: the best the processor has)
 Prefill: --prefill-cpu-cost 1  [--prefill-cpu-cost-1k N]            CPU cost relative to the model estimate
@@ -147,6 +149,31 @@ fn picture_tokens(a: &Args) -> Result<(), String> {
     picture::GEMMA_TOKENS.store(n, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
+/// The ears of MiniCPM-o: in a folder `audio` beside the model, beside it, or --ears FILE.
+fn ears_file(a: &Args) -> Option<PathBuf> {
+    match a.str("ears") { Some("off") => return None, Some(f) => return Some(f.into()), None => {} }
+    if family_guess(a).0 != tok::Family::MiniCpm { return None; }
+    let model = model_dir(a).ok()?;
+    let dir = if model.is_dir() { model } else { model.parent()?.to_path_buf() };
+    let any = |d: PathBuf| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gguf") && p.file_name().is_some_and(|n| n.to_string_lossy().contains("audio")) && minicpm::ears::usable(p).is_ok());
+    any(dir.join("audio")).or_else(|| any(dir))
+}
+/// What a check or a chat is to see (--picture FILE) or to hear (--sound FILE).
+fn attachment(a: &Args, kind: picture::Kind) -> Result<Option<std::sync::Arc<picture::Picture>>, String> {
+    let read = |f: &str| std::fs::read(f).map_err(|e| format!("{f}: {e}"));
+    if let Some(f) = a.str("sound") {
+        if kind != picture::Kind::MiniCpm { return Err("--sound: only MiniCPM-o can hear".into()); }
+        return Ok(Some(std::sync::Arc::new(picture::Picture::sound(1, &minicpm::sound::open(&read(f)?)?)?)));
+    }
+    let Some(f) = a.str("picture") else { return Ok(None) };
+    Ok(Some(std::sync::Arc::new(picture::Picture::new(kind, 1, &picture::open(&read(f)?)?)?)))
+}
+/// Eyes, and for MiniCPM-o ears: what the engine reads pictures and recordings with.
+fn senses(a: &Args) -> Option<PathBuf> {
+    let ears = ears_file(a);
+    if let Some(f) = &ears { let _ = minicpm::ears::FILE.set(f.clone()); }
+    eyes_file(a).or(ears)
+}
 /// The picture reader's file: models\NemoChonk-llama\mmproj-*.gguf, for Qwen4 and Muse mmproj-*.gguf beside the model or one folder up, or --eyes FILE.
 fn eyes_file(a: &Args) -> Option<PathBuf> {
     match a.str("eyes") { Some("off") => return None, Some(f) => return Some(f.into()), None => {} }
@@ -201,7 +228,7 @@ static NEXT_TESTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 const DECENT: usize = 65536; // tokens of context
 const LONGEST: usize = 1 << 20; // the longest any of the models was made for; each stops at its own limit
 /// Bytes of RAM Pyroclast leaves alone: for Windows and the picture reader.
-fn ram_left(a: &Args) -> usize { ((if eyes_file(a).is_some() { 1.9 } else { 1.0 }) * (1u64 << 30) as f64) as usize }
+fn ram_left(a: &Args) -> usize { ((if eyes_file(a).is_some() { 1.9 } else { 1.0 } + if ears_file(a).is_some() { 0.6 } else { 0.0 }) * (1u64 << 30) as f64) as usize }
 
 /// Threads for the experts on the processor. By itself Pyroclast takes no more than 16, but whoever has more cores may ask for them:
 /// on one with 32, reading was 2 to 10% faster that way (issue 156). `cores`: 0 if that cannot be found out.
@@ -443,7 +470,7 @@ fn report(e: &dyn Engine, before: Stats, n: usize, secs: f64) -> String {
 /// One question to Muse, DeepSeek, Gemma or Qwen3.8-Flash-Next.
 fn ask(tk: &tok::Tokenizer, system: Option<&str>, effort: &str, text: &str, picture: Option<std::sync::Arc<picture::Picture>>) -> Result<prompt::Prompt, String> {
     let m = |r: &str, t: &str| format!("{{\"role\":\"{r}\",\"content\":{}}}", json::q(t));
-    let user = if picture.is_some() { format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"image\":\"\"}},{}]}}", json::q(text)) } else { m("user", text) };
+    let user = if picture.as_ref().is_some_and(|p| p.kind == picture::Kind::Sound) { format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"input_audio\",\"input_audio\":{{\"data\":\"\"}}}},{}]}}", json::q(text)) } else if picture.is_some() { format!("{{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"image\":\"\"}},{}]}}", json::q(text)) } else { m("user", text) };
     let b = format!("{{\"reasoning_effort\":{},\"messages\":[{}{user}]}}", json::q(effort), system.map_or(String::new(), |s| m("system", s) + ","));
     prompt::build(&json::J::parse(&b)?, tk, &prompt::Memory::default(), Some(&|_: &str| picture.clone().ok_or("no picture".to_string())))
 }
@@ -456,9 +483,9 @@ fn chat(a: &Args) -> Result<(), String> {
     let (temp, top_p, min_p, top_k) = prompt::advised(tk.family, !matches!(a.str("effort"), Some("none" | "off")) && (tk.family != tok::Family::MiniCpm || a.str("effort").is_some()));
     (sp.temp, sp.top_p, sp.min_p, sp.top_k) = (a.num("temp", temp as f32)?, a.num("top-p", top_p as f32)?, a.num("min-p", min_p as f32)?, a.num("top-k", top_k as i32)?);
     let ids = if matches!(tk.family, tok::Family::Muse | tok::Family::Gemma | tok::Family::MiniCpm) {
-        let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::for_model(tk.family), 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
+        let pic = attachment(a, picture::Kind::for_model(tk.family))?;
         let q = ask(&tk, a.str("system"), a.str("effort").unwrap_or(if tk.family == tok::Family::MiniCpm { "off" } else { "xhigh" }), &text, pic)?;
-        if !q.pictures.is_empty() { e.open_eyes(eyes_file(a).as_deref(), &q.pictures)?; e.set_pictures(q.pictures); }
+        if !q.pictures.is_empty() { e.open_eyes(senses(a).as_deref(), &q.pictures)?; e.set_pictures(q.pictures); }
         q.ids
     } else if tk.family == tok::Family::DeepSeek {
         let pic = match a.str("picture") { None => None, Some(f) => Some(std::sync::Arc::new(picture::Picture::new(picture::Kind::Deep, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?)) };
@@ -563,14 +590,12 @@ fn experts_whole(e: &mut dyn run::Engine) -> Result<(), String> {
     Ok(())
 }
 
-/// For checks: --picture FILE stands where `ids` have stand-ins for it already, or else after the 30th token.
+/// For checks: --picture FILE (or --sound FILE) stands where `ids` have stand-ins for it already, or else after the 30th token.
 fn with_picture(a: &Args, e: &mut dyn run::Engine, tk: &tok::Tokenizer, ids: &mut Vec<u32>) -> Result<(), String> {
-    let Some(f) = a.str("picture") else { return Ok(()) };
-    let kind = picture::Kind::for_model(tk.family);
-    let p = std::sync::Arc::new(picture::Picture::new(kind, 1, &picture::open(&std::fs::read(f).map_err(|e| format!("{f}: {e}"))?)?)?);
+    let Some(p) = attachment(a, picture::Kind::for_model(tk.family))? else { return Ok(()) };
     let at = ids.iter().position(|i| i >> 31 == 1).unwrap_or_else(|| { let at = ids.len().min(30); ids.splice(at..at, p.ids()); at });
     let all = vec![(at, p.clone())];
-    e.open_eyes(eyes_file(a).as_deref(), &all)?;
+    e.open_eyes(senses(a).as_deref(), &all)?;
     e.set_pictures(all);
     e.prepare(&ids[..(at + p.tokens() + 1).min(ids.len())])?; // reads the picture
     e.reset();
@@ -598,6 +623,7 @@ fn logits(a: &Args) -> Result<(), String> {
     with_picture(a, &mut *e, &tk, &mut ids)?;
     for mode in ["decode", "prefill"] {
         if a.str("mode").is_some_and(|m| m != mode) { continue; }
+        if mode == "decode" { only_words(&ids[from.min(ids.len())..])?; }
         let f = format!("{out}.{mode}");
         let mut w = std::io::BufWriter::with_capacity(8 << 20, std::fs::File::create(&f).map_err(|e| format!("{f}: {e}"))?);
         let mut n = 0usize;
@@ -610,6 +636,10 @@ fn logits(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Pictures and recordings can only be read as a block: whoever wants to go token by token has to begin behind them.
+fn only_words(ids: &[u32]) -> Result<(), String> {
+    match ids.iter().rposition(|i| i >> 31 == 1) { None => Ok(()), Some(n) => Err(format!("a picture or a recording cannot be read token by token: begin at least {} tokens later", n + 1)) }
+}
 /// KL divergence of two rows of logits, and whether both prefer the same token.
 fn kl(a: &[f32], b: &[f32]) -> (f64, bool) {
     let soft = |x: &[f32]| {
@@ -625,6 +655,7 @@ fn kl(a: &[f32], b: &[f32]) -> (f64, bool) {
 /// Runs ids[from..] through both paths from the same checkpoint: decode (one by one) and prefill (as a block).
 fn both_paths(e: &mut dyn Engine, ids: &[u32], from: usize) -> Result<String, String> {
     let (mut x, mut y) = (vec![], vec![]);
+    only_words(&ids[from..])?;
     let n = ids.len() - from;
     e.prepare(&ids[..from + 1])?;
     e.feed(&ids[from..], 1, Some(&mut |l| y.push(l.to_vec())));
@@ -869,9 +900,11 @@ fn serve(a: &Args) -> Result<(), String> {
     let (keep, files) = (a.num("keep-chats", 0.0f64)?, a.str("slot-save-path").map(PathBuf::from));
     match a.str("learn").unwrap_or("on") { "on" => habit::ON.store(true, std::sync::atomic::Ordering::Relaxed), "off" => {} x => return Err(format!("--learn {x}: it is on or off")) }
     let (mut e, tk) = load(a)?;
-    let x = server::Extras { turns, progress, files: files.is_some(), keeper: keep::Keeper::open(&mut *e, keep, files)? };
+    let x = server::Extras { hears: false, turns, progress, files: files.is_some(), keeper: keep::Keeper::open(&mut *e, keep, files)? };
     println!("listening on http://127.0.0.1:{}/v1", ports[0]);
     let eyes = eyes_file(a).filter(|f| match picture::usable(f, picture::Kind::for_model(tk.family), e.width()) { Ok(()) => true, Err(x) => { eprintln!("  no pictures: {x}"); false } });
+    let ears = ears_file(a).filter(|f| match minicpm::ears::usable(f) { Ok(()) => true, Err(x) => { eprintln!("  no recordings: {x}"); false } });
+    let x = server::Extras { hears: ears.is_some_and(|f| minicpm::ears::FILE.set(f).is_ok()), ..x };
     s.run(e, tk, eyes, x);
     Ok(())
 }
@@ -882,6 +915,11 @@ fn progress_interval(a: &Args) -> Result<Option<std::time::Duration>, String> {
     std::time::Duration::try_from_secs_f64(secs).ok().filter(|d| !d.is_zero()).map(Some).ok_or_else(|| "--progress must be a number of seconds, or 0".into())
 }
 
+#[test]
+fn stand_ins_never_go_token_by_token() {
+    assert!(only_words(&[1, 2, 3]).is_ok() && only_words(&[]).is_ok());
+    assert!(only_words(&[1, 1 << 31, 3, 1 << 31 | 9, 4]).unwrap_err().contains("at least 4 tokens later"));
+}
 #[test]
 fn validate_progress_interval() {
     let parse = |s: &str| progress_interval(&Args::parse(s.split_whitespace().map(str::to_owned))?);
@@ -912,6 +950,11 @@ fn main() {
         Some("see") => {
             let memory = picture::EyesMemory::parse(a.str("eyes-memory").unwrap_or("auto"))?;
             eyes_file(&a).ok_or("no picture reader found: use --eyes FILE".to_string()).and_then(|f| picture::see(&f, a.pos.get(1).ok_or("see needs a file")?, a.str("out"), gpu_wanted(&a)?, memory))
+        }
+        Some("hear") => {
+            let memory = picture::EyesMemory::parse(a.str("eyes-memory").unwrap_or("auto"))?;
+            let live = match a.str("live") { None | Some("off") => false, Some("on") => true, Some(x) => return Err(format!("--live {x}: it is on or off")) };
+            ears_file(&a).ok_or("no ears found: use --ears FILE".to_string()).and_then(|f| minicpm::ears::hear(&f, a.pos.get(1).ok_or("hear needs a WAV file")?, a.str("out"), live, gpu_wanted(&a)?, memory))
         }
         Some("bench") => bench(&a),
         Some("logits") => logits(&a),
