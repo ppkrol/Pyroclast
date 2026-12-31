@@ -71,6 +71,7 @@ pub struct Shared {
     sees: AtomicBool, // there is a picture reader
     hears: AtomicBool, // and ears
     speaks: AtomicBool, // and a voice
+    live: AtomicBool, // a live conversation has the engine for itself (realtime.rs)
     spoken: Mutex<VecDeque<(String, String)>>, // the last answers said aloud: OpenAI's clients only send their names back
     kind: AtomicUsize, // which of KINDS
     /// the model's name, with its quantization
@@ -87,7 +88,7 @@ pub struct Shared {
 }
 impl Shared {
     fn new(name: String, kind: usize, hosts: Vec<String>, https_host: Option<String>, ports: Vec<u16>, open: bool, drawn: Drawn) -> Shared {
-        Shared { drawn, ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), front: AtomicUsize::new(0), tokens: AtomicU64::new(0), read_tokens: AtomicU64::new(0), read_us: AtomicU64::new(0), wrote_tokens: AtomicU64::new(0), wrote_us: AtomicU64::new(0), cached: AtomicU64::new(0), just_read: AtomicU64::new(0), just_wrote: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), hears: AtomicBool::new(false), speaks: AtomicBool::new(false), spoken: Default::default(), kind: AtomicUsize::new(kind), name, album: Album::default(), words: OnceLock::new(), asks: Mutex::default(), files: AtomicBool::new(false), hosts, https_host, ports, open: AtomicBool::new(open), lan: (!open).then(Mutex::default) }
+        Shared { drawn, ready: OnceLock::new(), vram_experts: AtomicUsize::new(0), all_experts: AtomicUsize::new(0), active: AtomicUsize::new(0), decoding: AtomicUsize::new(0), reading: AtomicUsize::new(0), slots: AtomicUsize::new(1), lanes: Default::default(), front: AtomicUsize::new(0), tokens: AtomicU64::new(0), read_tokens: AtomicU64::new(0), read_us: AtomicU64::new(0), wrote_tokens: AtomicU64::new(0), wrote_us: AtomicU64::new(0), cached: AtomicU64::new(0), just_read: AtomicU64::new(0), just_wrote: AtomicU64::new(0), last: Mutex::new("null".into()), read: Mutex::default(), connections: AtomicUsize::new(0), serial: AtomicU64::new(1), memory: Mutex::default(), sees: AtomicBool::new(false), hears: AtomicBool::new(false), speaks: AtomicBool::new(false), live: AtomicBool::new(false), spoken: Default::default(), kind: AtomicUsize::new(kind), name, album: Album::default(), words: OnceLock::new(), asks: Mutex::default(), files: AtomicBool::new(false), hosts, https_host, ports, open: AtomicBool::new(open), lan: (!open).then(Mutex::default) }
     }
     /// The slots as JSON; none with one slot, where the other numbers say it all.
     fn agents(&self) -> String {
@@ -113,7 +114,8 @@ impl Shared {
     }
 }
 struct Job { seen: String, begun: Vec<u32>, schemas: Vec<(String, J)>, ids: Vec<u32>, base: usize, start: prompt::Start, stops: Vec<String>, one_call: bool, tools: Vec<String>, max: usize, sp: Sampling, rules: Option<Rules>, pictures: Vec<(usize, Arc<Picture>)>, to: Sender<Event>, cancel: Arc<AtomicBool>, return_progress: bool, /// the answer is to be heard, too
-    aloud: bool }
+    aloud: bool, /// no request at all, but a live conversation
+    call: Option<crate::realtime::Call> }
 #[derive(Clone, Copy)]
 struct Progress { total: usize, cache: usize, processed: usize, time_ms: f64 }
 enum Event { Piece(Piece), /// 24,000 samples a second, 16 bits
@@ -209,6 +211,16 @@ impl Server {
         if e.slots() > 1 { return self.run_many(e, tk, eyes, x); }
         let mut sources = crate::source::Sources::default();
         while let Some(mut job) = self.wait(&mut *e, &mut x.keeper) {
+            if let Some(c) = job.call.take() {
+                e.set_cancel(Arc::default());
+                println!("{} a live conversation begins", clock());
+                let (t, sees) = (Instant::now(), self.shared.sees.load(SeqCst));
+                let (n, why) = crate::realtime::converse(&mut *e, x.voice.as_mut(), eyes.as_deref(), sees, &tk, c);
+                println!("{} it ends after {n} seconds of sound in {:.0} s: {why}", clock(), t.elapsed().as_secs_f64());
+                self.shared.vram_experts.store(e.vram_experts(), SeqCst);
+                self.shared.live.store(false, SeqCst);
+                continue;
+            }
             if job.cancel.load(SeqCst) { continue; }
             e.set_cancel(job.cancel.clone());
             let t = Instant::now();
@@ -536,7 +548,8 @@ fn clock() -> String { let s = now() as u64; format!("{:02}:{:02}:{:02}Z", s / 3
 
 // ---------------------------------------------------------------- HTTP
 pub struct Request { pub method: String, pub path: String, /// what follows the question mark
-    pub query: String, pub origin: Option<String>, pub host: String, pub keep: bool, pub body: Vec<u8> }
+    pub query: String, pub origin: Option<String>, pub host: String, /// a client that wants a WebSocket sends a key
+    pub upgrade: Option<String>, pub keep: bool, pub body: Vec<u8> }
 
 fn line(r: &mut impl BufRead, left: &mut usize) -> std::io::Result<String> {
     let mut b = vec![];
@@ -552,7 +565,7 @@ pub fn read_request(r: &mut BufReader<TcpStream>) -> std::io::Result<Result<Requ
     let mut w = first.split(' ');
     let (method, at) = (w.next().unwrap_or("").to_string(), w.next().unwrap_or(""));
     let (path, query) = at.split_once('?').map_or((at.to_string(), String::new()), |x| (x.0.into(), x.1.into()));
-    let mut q = Request { method, path, query, origin: None, host: String::new(), keep: !first.ends_with("HTTP/1.0"), body: vec![] };
+    let mut q = Request { method, path, query, origin: None, host: String::new(), upgrade: None, keep: !first.ends_with("HTTP/1.0"), body: vec![] };
     let (mut len, mut go_on) = (0usize, false);
     loop {
         let l = line(r, &mut left)?;
@@ -566,6 +579,7 @@ pub fn read_request(r: &mut BufReader<TcpStream>) -> std::io::Result<Result<Requ
             "expect" => go_on = true,
             "origin" => q.origin = Some(v.into()),
             "host" => q.host = v.into(),
+            "sec-websocket-key" => q.upgrade = Some(v.into()),
             _ => {}
         }
     }
@@ -721,14 +735,37 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
                 reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":{},\"speech\":{}}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst), sh.hears.load(SeqCst), sh.speaks.load(SeqCst)))?
             }
+            ("GET", "/realtime") => return realtime(&mut s, r, &rq, sh, jobs),
+            ("POST", "/chat/completions" | "/responses") if sh.live.load(SeqCst) => reply(&mut s, Some(&rq), 503, &fail("server_error", "a live conversation is going on: this model does nothing else meanwhile"))?,
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs, false)? { true => {} false => return Ok(()) },
             ("POST", "/responses") => match chat(&mut s, &rq, sh, jobs, true)? { true => {} false => return Ok(()) },
             ("POST", p) if p.starts_with("/slots/") => match slot(&rq, &p[7..], sh) { Ok(b) => reply(&mut s, Some(&rq), 200, &b)?, Err((code, why)) => reply(&mut s, Some(&rq), code, &fail("invalid_request_error", &why))? },
-            (_, "/health" | "/stats" | "/status" | "/metrics" | "/models" | "/context" | "/props" | "/chat/completions" | "/responses") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
+            (_, "/health" | "/stats" | "/status" | "/metrics" | "/models" | "/context" | "/props" | "/chat/completions" | "/responses" | "/realtime") => reply(&mut s, Some(&rq), 405, &fail("invalid_request_error", "wrong method"))?,
             _ => reply(&mut s, Some(&rq), 404, &fail("not_found", "not found"))?,
         }
         if !rq.keep { return Ok(()); }
     }
+}
+
+/// GET /v1/realtime: a live conversation over a WebSocket (realtime.rs). Whoever may not use the server was sent away before.
+fn realtime(s: &mut TcpStream, r: BufReader<TcpStream>, rq: &Request, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Result<()> {
+    let no = |s: &mut TcpStream, code: u16, why: &str| reply(s, None, code, &fail(if code == 503 { "server_error" } else { "invalid_request_error" }, why));
+    let Some(key) = &rq.upgrade else { return no(s, 400, "/v1/realtime is a WebSocket") };
+    let Some((tk, _)) = sh.ready.get() else { return no(s, 503, "the model is still loading") };
+    if tk.family != Family::MiniCpm || !sh.hears.load(SeqCst) || sh.slots.load(SeqCst) > 1 { return no(s, 400, "live conversations need MiniCPM-o with its ears, and --slots 1") }
+    // without a voice it can still answer in writing, if that is what the client wants: `use_tts` says so later
+    if sh.live.swap(true, SeqCst) { return no(s, 503, "another live conversation is going on"); }
+    let _active = Count::new(&sh.active);
+    let id = format!("live-{:x}-{}", now() as u64, sh.serial.fetch_add(1, SeqCst));
+    let started = std::cell::Cell::new(false);
+    let res = crate::realtime::serve(s, r, key, &cors(Some(rq)), id, |c| {
+        let (to, _) = channel();
+        let job = Job { seen: String::new(), begun: vec![], schemas: vec![], ids: vec![], base: 0, start: prompt::Start::Text, stops: vec![], one_call: false, tools: vec![], max: 0, sp: Sampling { temp: 0.0, top_p: 1.0, min_p: 0.0, top_k: 1, seed: 0, penalty: Default::default() }, rules: None, pictures: vec![], to, cancel: Arc::default(), return_progress: false, aloud: false, call: Some(c) };
+        started.set(jobs.send(job).is_ok());
+        started.get()
+    });
+    if !started.get() { sh.live.store(false, SeqCst); } // else the engine says when it is free again
+    res
 }
 
 /// POST /slots/0?action=save or restore, with {"filename":"chat1.bin"}: the engine's thread does it when the slot is free.
@@ -913,7 +950,7 @@ fn chat(s: &mut TcpStream, rq: &Request, sh: &Shared, jobs: &Sender<Job>, respon
     let (to, events) = channel();
     let stream = b.get("stream").is_some_and(|x| x.is_true());
     let return_progress = !responses && stream && b.get("return_progress").is_some_and(|x| x.is_true());
-    if jobs.send(Job { seen: attached(&p.pictures), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone(), return_progress, aloud: aloud.is_some() }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
+    if jobs.send(Job { seen: attached(&p.pictures), begun: p.begun, schemas: p.schemas, ids: p.ids, base: p.base, start: p.start, stops, one_call, tools: p.tools, max, sp, rules, pictures: p.pictures, to, cancel: cancel.clone(), return_progress, aloud: aloud.is_some(), call: None }).is_err() { reply(s, Some(rq), 500, &fail("engine_error", "the engine has stopped"))?; return Ok(false); }
     let r = if responses { answer(s, rq, &events, &mut crate::responses::Writer::new(stream, id.rsplit("pyro").next().unwrap_or(&id), made, &model)) }
         else if stream { streamed(s, rq, &b, &events, &id, made, &model, sh, aloud.is_some()) } else { whole(s, rq, &events, &id, made, &model, sh, aloud) };
     if !matches!(r, Ok(Some(_))) { cancel.store(true, SeqCst); } // the client left or cannot be written to

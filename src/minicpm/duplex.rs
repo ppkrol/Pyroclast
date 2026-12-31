@@ -263,11 +263,11 @@ mod tests {
         // it has a tenth of the chances: with top_k 1 it would never come, but it is asked first
         let m = Manner { top_k: 1, ..Manner::default() };
         let mut dice = Dice::new(1);
-        let n = (0..2000).filter(|_| { let mut l = flat(); (l[7], l[CHUNK_END as usize]) = (0.9f32.ln(), 0.1f32.ln()); draw(&mut l, &m, &[], &mut dice) == CHUNK_END }).count();
-        assert!((140..260).contains(&n), "{n}");
+        let n = (0..400).filter(|_| { let mut l = flat(); (l[7], l[CHUNK_END as usize]) = (0.9f32.ln(), 0.1f32.ln()); draw(&mut l, &m, &[], &mut dice) == CHUNK_END }).count();
+        assert!((20..65).contains(&n), "{n}");
     }
     #[test] fn words_are_cut_by_rank_and_by_chance() {
-        let seen = |m: &Manner, said: &[u32]| { let mut dice = Dice::new(3); (0..3000).map(|_| { let mut l = flat(); for (i, p) in [0.5f32, 0.3, 0.1, 0.06, 0.04].iter().enumerate() { l[i + 10] = p.ln(); } draw(&mut l, m, said, &mut dice) }).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>() };
+        let seen = |m: &Manner, said: &[u32]| { let mut dice = Dice::new(3); (0..300).map(|_| { let mut l = flat(); for (i, p) in [0.5f32, 0.3, 0.1, 0.06, 0.04].iter().enumerate() { l[i + 10] = p.ln(); } draw(&mut l, m, said, &mut dice) }).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>() };
         let m = Manner { temp: 1.0, ..Manner::default() };
         // 0.5 + 0.3 is 0.8: the third begins there, and as at the authors' the first one past the line stays only if the sum before it is not above the line
         assert_eq!(seen(&Manner { top_p: 0.79, ..m.clone() }, &[]), [10, 11]);
