@@ -5,7 +5,7 @@ use super::ears::{Ears, Line};
 
 /// Passes that may be on their way while the next ones are queued. Their words have to fit into the smallest chunk.
 const PAPERS: usize = 256 / VT;
-/// `floor`: where the line's memory begins; behind it lies what ears and eyes work with.
+/// `scratch`: what ears and eyes work with, behind the line's memory. `base`: tokens of the chat before the conversation. `sent`, `over`: passes. The last three lie in page-locked RAM.
 struct Hearing { line: Line, scratch: Ptr, positions: usize, base: usize, cursor: Cursor, sent: u64, over: u64, paper: usize, embeds: *mut f32, places: *mut [u32; 2], scores: *mut f32 }
 /// Page-locked memory of all conversations there will be: once it is there it stays.
 static PAPER: Mutex<Option<[usize; 3]>> = Mutex::new(None);
@@ -14,7 +14,7 @@ impl Engine {
     fn live(&mut self) -> Option<&mut dyn crate::run::Live> { (self.chats.len() == 1 && self.win == 0).then_some(self as _) }
 }
 impl crate::run::Live for Engine {
-    fn live_begin(&mut self, eyes: Option<&std::path::Path>, positions: usize, frame: Option<&Picture>) -> Result<(), String> {
+    fn live_begin(&mut self, eyes: Option<&std::path::Path>, positions: usize, frame: Option<&Picture>) -> Result<usize, String> {
         let blocks = positions.div_ceil(KV_POS);
         let work = Ears::room_live().max(frame.map_or(0, |p| Eyes::room(p)));
         let bytes = (Line::ROOM + work).next_multiple_of(2 << 20);
@@ -31,7 +31,7 @@ impl crate::run::Live for Engine {
         for &t in &self.tokens { cursor.step(t); }
         // the slots that are empty now take experts at the next passes
         self.near.hearing = Some(Hearing { line: Line::new(at), scratch: at + Line::ROOM as Ptr, positions, base: len, cursor, sent: 0, over: 0, paper: 0, embeds: embeds as _, places: places as _, scores: scores as _ });
-        Ok(())
+        Ok(blocks * self.kvb + bytes)
     }
     fn live_end(&mut self) {
         if self.near.hearing.is_none() { return; }

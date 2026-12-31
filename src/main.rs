@@ -231,7 +231,8 @@ fn duplex(a: &Args) -> Result<(), String> {
     let look = |p: &PathBuf| picture::Picture::frame(1, &picture::open(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)?);
     let first = frames.first().map(look).transpose()?;
     let start = prologue(&tk, a.str("system").unwrap_or(minicpm::duplex::SYSTEM), sample.as_deref());
-    m.begin(&mut *e, senses(a).as_deref(), start, sample, a.num("window", 16384usize)?, first.as_ref())?;
+    let held = m.begin(&mut *e, senses(a).as_deref(), start, sample, a.num("window", 16384usize)?, first.as_ref())?;
+    eprintln!("  the conversation holds {:.2} GiB of VRAM", held as f64 / (1u64 << 30) as f64);
     m.hear(&pcm);
     let (mut trace, mut out, mut all) = (String::new(), vec![0f32; pcm.len() * 3 / 2 + 24000], vec![]);
     for i in 0.. {

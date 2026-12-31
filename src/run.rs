@@ -89,7 +89,8 @@ pub struct Told { pub passes: u64, pub guesses: u64, pub right: u64, pub lookups
 /// Its chat begins with what `prepare` has read, all but the last token of it. Between `live_begin` and `live_end` nothing else may use the engine.
 pub trait Live {
     /// Holds `positions` of context, and the VRAM to hear and to see pictures like `frame`. The experts that lie there give way once, not every second.
-    fn live_begin(&mut self, eyes: Option<&Path>, positions: usize, frame: Option<&Picture>) -> Result<(), String>;
+    /// Returns how many bytes that are.
+    fn live_begin(&mut self, eyes: Option<&Path>, positions: usize, frame: Option<&Picture>) -> Result<usize, String>;
     /// Gives all that back. The chat goes back to where `live_begin` found it.
     fn live_end(&mut self);
     /// Ten tokens for the next second of the recording, `live_wants` samples long.

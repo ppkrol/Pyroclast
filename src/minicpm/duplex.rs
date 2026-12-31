@@ -62,8 +62,8 @@ impl Dialogue {
     pub fn new(manner: Manner) -> Dialogue {
         Dialogue { dice: Dice::new(manner.seed), manner, pcm: vec![0.0; BEFORE].into(), rest: vec![], starts: VecDeque::new(), said: vec![], open: false, n: 0, answers: 0, broken: vec![], stop: Arc::default(), follow: None, keep: false }
     }
-    /// Reads the beginning and holds what the conversation needs, for at least `positions` tokens of it. `frame`: a picture as large as any that will come.
-    pub fn begin(&mut self, e: &mut dyn Engine, eyes: Option<&std::path::Path>, (mut ids, at): (Vec<u32>, usize), sample: Option<Arc<Picture>>, positions: usize, frame: Option<&Picture>) -> Result<(), String> {
+    /// Reads the beginning and holds what the conversation needs, for at least `positions` tokens of it. `frame`: a picture as large as any that will come. Returns the bytes of VRAM held.
+    pub fn begin(&mut self, e: &mut dyn Engine, eyes: Option<&std::path::Path>, (mut ids, at): (Vec<u32>, usize), sample: Option<Arc<Picture>>, positions: usize, frame: Option<&Picture>) -> Result<usize, String> {
         if e.live().is_none() { return Err("a live conversation needs MiniCPM-o with --slots 1".into()); }
         ids.push(UNIT); // `prepare` leaves the last one out
         let pictures: Vec<_> = sample.into_iter().map(|s| (at, s)).collect();

@@ -23,7 +23,8 @@ The first line was measured a few commits before the others; what changed in bet
   next one arrives in time. That is how the authors do it.
 - **Where the time goes** with Q4_K_M: hearing 29 to 35 ms, reading 26 ms, up to 50 ms for the words, 105 ms for a second of speech. A picture (1280 x 720, seen as a whole in 64 tokens) takes 60 ms, and 35 ms more to read.
 - With pictures the second is read as a prompt. In passes of six tokens, the way a second of sound is read, Q8_0 needed 490 to 724 ms for that alone and 95 of 100 seconds took up to 1042 ms; as a prompt it is about 160 ms.
-- **Memory:** a conversation holds 0.32 GiB for its context of 16,384 tokens and 0.4 to 0.5 GiB for ears and eyes, for as long as it lasts. Experts give way for that.
+- **Memory:** a conversation on the server holds 1.03 GiB of VRAM for as long as it lasts: 0.32 GiB for its context of 16,384 tokens, the rest for ears and eyes, with room for a frame of any shape. Without pictures it is 0.66 GiB (measured with `duplex`, Q4_K_M).
+  Experts give way for that. The program prints the number.
 
 ## Is it right?
 
@@ -58,7 +59,15 @@ on 60 seconds after 576 of 2,000 tokens had gone ([numbers](raw/forgetting.txt),
 
 Nothing has to be read again, and with `PYROCLAST_SUMS=1` every key and value that stays was compared before and after: identical. In the ten minutes with pictures the context was full nine times, without a second that stood out.
 
-**Checks:** `tools/server_test.py --only-live` passes with [Q4_K_M](raw/server-test-live-Q4_K_M.txt) and [Q8_0](raw/server-test-live-Q8_0.txt). **Not run yet** on this version: `check`, `same --at 5000`, `cargo test --release` with all kernels, and the whole `tools/server_test.py`. The kernels are the same files as before.
+**Checks** on this version:
+
+- **`tools/server_test.py`** with eyes, ears, voice and two recordings: [all 78 checks](raw/server-test-Q4_K_M.txt) with Q4_K_M, eleven of them about live conversations. With Q8_0 [77 of 78](raw/server-test-Q8_0.txt), all eleven among them. The one that fails has nothing to do with live
+  conversations: asked for the first three words of its answer about a recording, the model said "The longitudinal axis". That is the model: over twelve such chats it was wrong twice when the chat went on, and four times when the same chat was read as a whole, with the same words
+  ([all of them](raw/asked-on-Q8_0.txt), [script](raw/asked-on.py)). The whole test had not been run with Q8_0 before.
+- **`check`** with [Q4_K_M](raw/check-Q4_K_M.txt) at 60, 2040 and 5000 and with [Q8_0](raw/check-Q8_0.txt) at 60 and 2040: 12 of 12, identical to the last bit.
+- **`same --at 5000`** with the voice loaded, temperatures 0, 0.7 and 1: identical ([Q4_K_M](raw/same-Q4_K_M.txt) 200 tokens, [Q8_0](raw/same-Q8_0.txt) 150). Its speeds mean nothing: a compiler was running.
+- **`cargo test --release`** with all kernels for gfx1100: 389 passed.
+- **Other models:** no file in `kernels/` was changed.
 
 ## Not as the authors do it, and not tried
 

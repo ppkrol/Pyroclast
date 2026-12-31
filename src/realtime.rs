@@ -190,7 +190,8 @@ fn live(e: &mut dyn Engine, v: &mut Option<&mut Talker>, eyes: Option<&Path>, se
     d.stop = stop.clone();
     // the memory for a frame is held for the whole conversation
     let frame = if sees { Some(Picture::largest_frame().map_err(failed)?) } else { None };
-    d.begin(e, eyes, prologue(tk, &init.system, sample.as_deref()), sample, init.context, frame.as_ref()).map_err(failed)?;
+    let held = d.begin(e, eyes, prologue(tk, &init.system, sample.as_deref()), sample, init.context, frame.as_ref()).map_err(failed)?;
+    println!("  it holds {:.2} GiB of VRAM", held as f64 / (1u64 << 30) as f64);
     let _ = out.send(event("session.created", id, &format!("\"mode\":\"full_duplex\",\"input_sample_rate\":16000,\"output_sample_rate\":24000,\"vision\":{sees},\"speech\":{},\"metrics\":{{\"prefill_ms\":{:.1}}},", v.is_some(), t.elapsed().as_secs_f64() * 1000.0)));
     let (mut picture, mut name, mut answers, mut last) = (None, String::new(), 0usize, false);
     let most = frame.as_ref().map_or(0, |f| f.tokens());

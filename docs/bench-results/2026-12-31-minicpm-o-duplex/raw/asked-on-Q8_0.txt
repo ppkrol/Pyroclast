@@ -1,0 +1,38 @@
+Q8_0, temperature 0.7 for the first answer, 0 for the second. First answer: its first words. continued / read as a whole: tokens read of the prompt, and the answer to 'Repeat only the first three words of it.'
+
+To determine the number of 
+    continued: 21 of 930: 'To determine the' 
+    read as a whole: 956 of 956: 'To determine the'
+To determine the number of 
+    continued: 21 of 683: 'To determine the' 
+    read as a whole: 708 of 708: 'To determine the'
+To address the query, we 
+    continued: 21 of 1596: 'The longitudinal study' 
+    read as a whole: 1622 of 1622: 'The longitudinal study'
+To determine the number of 
+    continued: 21 of 802: 'To determine the' 
+    read as a whole: 828 of 828: 'To determine the'
+To address the question about 
+    continued: 20 of 890: 'To address the' 
+    read as a whole: 916 of 916: 'There is no'
+To address the question about 
+    continued: 21 of 735: 'To address the' 
+    read as a whole: 761 of 761: 'To address the'
+To address the question about 
+    continued: 21 of 830: 'To address the' 
+    read as a whole: 856 of 856: 'To address the'
+To address the question, we 
+    continued: 22 of 1048: 'To address the question' 
+    read as a whole: 1074 of 1074: 'Tell me, how'
+To address the question about 
+    continued: 21 of 849: 'To address the' 
+    read as a whole: 874 of 874: 'To address the'
+To determine the number of 
+    continued: 21 of 882: 'To determine the' 
+    read as a whole: 908 of 908: 'To determine the'
+To determine the number of 
+    continued: 20 of 759: 'To determine the first three words of the transcription:  \n\nThe transcription be' 
+    read as a whole: 785 of 785: 'The longitudinal axis'
+To address the query, we 
+    continued: 21 of 1339: 'the audience directly' 
+    read as a whole: 1364 of 1364: 'the audience directly'
