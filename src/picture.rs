@@ -7,6 +7,7 @@
 use crate::gguf::{self, Aligned, Gguf};
 use crate::hip::{self, Events, Ferry, Kernel, Module, Ptr, Stream};
 use crate::mem;
+use crate::minicpm::canvas::{self, Canvas};
 use crate::nemochonk::model::H;
 use std::collections::{hash_map::DefaultHasher, VecDeque};
 #[cfg(windows)]
@@ -20,10 +21,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Whose picture reader a picture is prepared for.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Nemo, Qwen, Muse, Deep, Gemma }
+pub enum Kind { Nemo, Qwen, Muse, Deep, Gemma, MiniCpm }
 impl Kind {
-    pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type").or(g.meta.get("clip.vision.projector_type")) { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), Some(gguf::Value::Str(s)) if s == b"muse-glimmer-1.5" => Some(Kind::Muse), Some(gguf::Value::Str(s)) if s == b"deepseek41v" => Some(Kind::Deep), Some(gguf::Value::Str(s)) if s == b"gemma4v" => Some(Kind::Gemma), _ => None } }
-    pub fn for_model(f: crate::tok::Family) -> Kind { match f { crate::tok::Family::Tekken => Kind::Nemo, crate::tok::Family::Qwen | crate::tok::Family::MiniCpm => Kind::Qwen, crate::tok::Family::Muse => Kind::Muse, crate::tok::Family::DeepSeek => Kind::Deep, crate::tok::Family::Gemma => Kind::Gemma } }
+    pub fn of(g: &Gguf) -> Option<Kind> { match g.meta.get("clip.projector_type").or(g.meta.get("clip.vision.projector_type")) { Some(gguf::Value::Str(s)) if s == b"pixtral" => Some(Kind::Nemo), Some(gguf::Value::Str(s)) if s == b"qwen3vl_merger" => Some(Kind::Qwen), Some(gguf::Value::Str(s)) if s == b"muse-glimmer-1.5" => Some(Kind::Muse), Some(gguf::Value::Str(s)) if s == b"deepseek41v" => Some(Kind::Deep), Some(gguf::Value::Str(s)) if s == b"gemma4v" => Some(Kind::Gemma), Some(gguf::Value::Str(s)) if s == b"minicpmo5" => Some(Kind::MiniCpm), _ => None } }
+    pub fn for_model(f: crate::tok::Family) -> Kind { match f { crate::tok::Family::Tekken => Kind::Nemo, crate::tok::Family::Qwen => Kind::Qwen, crate::tok::Family::MiniCpm => Kind::MiniCpm, crate::tok::Family::Muse => Kind::Muse, crate::tok::Family::DeepSeek => Kind::Deep, crate::tok::Family::Gemma => Kind::Gemma } }
 }
 /// Where a picture reader's weights live: in RAM by default, or in the file when RAM is short. `--eyes-memory` can force either.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -113,6 +114,7 @@ pub trait Reader: Sized {
     fn read(&mut self, pic: &Picture, at: Ptr, main: Stream, copy: Stream, ferry: &Ferry) -> Result<(), String>;
 }
 
+const MINI_PATCH: usize = 14;
 pub const QWEN_PATCH: usize = 16;
 const QWEN_CELL: usize = 32;
 pub const MUSE_PATCH: usize = 14;
@@ -464,22 +466,41 @@ fn cut<const P: usize>(px: &[u8], w: usize, h: usize) -> Vec<f32> {
 
 /// A picture on its way to the model.
 /// `gw` x `gh` tokens, made of `fine.0` x `fine.1` patches.
-pub struct Picture { pub kind: Kind, pub id: u64, pub gw: usize, pub gh: usize, pub fine: (usize, usize), patches: Mutex<Vec<f32>>, seen: OnceLock<Vec<f32>> }
+pub struct Picture { pub kind: Kind, pub id: u64, pub gw: usize, pub gh: usize, pub fine: (usize, usize), /// where MiniCPM-o's tokens are
+    pub canvas: Option<Canvas>, patches: Mutex<Vec<f32>>, seen: OnceLock<Vec<f32>> }
 impl Picture {
     /// `id` stands for the picture's content: the same picture must always get the same one.
     pub fn new(kind: Kind, id: u64, img: &Rgb) -> Result<Picture, String> {
+        if kind == Kind::MiniCpm {
+            let c = canvas::cut(img.w, img.h);
+            let v = Canvas::new(&c)?;
+            let whole = resize(img, c.overview.0, c.overview.1, false);
+            let mut all = cut::<MINI_PATCH>(&whole, c.overview.0, c.overview.1);
+            if c.grid.0 > 0 {
+                let (w, h) = (c.fine.0 / c.grid.0, c.fine.1 / c.grid.1);
+                let fine = resize(img, c.fine.0, c.fine.1, false);
+                for i in 0..c.grid.0 * c.grid.1 {
+                    let (x, y) = (i % c.grid.0 * w, i / c.grid.0 * h);
+                    let tile: Vec<u8> = (0..h).flat_map(|r| &fine[((y + r) * c.fine.0 + x) * 3..][..w * 3]).copied().collect();
+                    all.extend(cut::<MINI_PATCH>(&tile, w, h));
+                }
+            }
+            return Ok(Picture { kind, id, gw: v.cells.len(), gh: 1, fine: (all.len() / (3 * MINI_PATCH * MINI_PATCH), 1), canvas: Some(v), patches: Mutex::new(all), seen: OnceLock::new() });
+        }
         if kind == Kind::Gemma {
             let (gw, gh) = gemma_grid(img.w, img.h, GEMMA_TOKENS.load(Relaxed));
             let (w, h) = (gw * GEMMA_FOLD * GEMMA_PATCH, gh * GEMMA_FOLD * GEMMA_PATCH);
-            return Ok(Picture { kind, id, gw, gh, fine: (gw * GEMMA_FOLD, gh * GEMMA_FOLD), patches: Mutex::new(cut::<GEMMA_PATCH>(&resize(img, w, h, false), w, h)), seen: OnceLock::new() });
+            return Ok(Picture { kind, id, gw, gh, fine: (gw * GEMMA_FOLD, gh * GEMMA_FOLD), canvas: None, patches: Mutex::new(cut::<GEMMA_PATCH>(&resize(img, w, h, false), w, h)), seen: OnceLock::new() });
         }
         if kind == Kind::Deep {
             let (w, h) = deep_grid(img.w, img.h);
-            return Ok(Picture { kind, id, gw: w.div_ceil(DEEP_FOLD), gh: h.div_ceil(DEEP_FOLD), fine: (w, h), patches: Mutex::new(deep_patches(img, w, h)), seen: OnceLock::new() });
+            return Ok(Picture { kind, id, gw: w.div_ceil(DEEP_FOLD), gh: h.div_ceil(DEEP_FOLD), fine: (w, h), canvas: None, patches: Mutex::new(deep_patches(img, w, h)), seen: OnceLock::new() });
         }
         let (gw, gh) = match kind { Kind::Nemo => grid(img.w, img.h), Kind::Qwen => qwen_grid(img.w, img.h)?, _ => muse_grid(img.w, img.h) };
-        Ok(Picture { kind, id, gw, gh, fine: (gw * 2, gh * 2), patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), _ => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
+        Ok(Picture { kind, id, gw, gh, fine: (gw * 2, gh * 2), canvas: None, patches: Mutex::new(match kind { Kind::Nemo => patches(img, gw, gh), Kind::Qwen => even_patches::<QWEN_PATCH>(img, gw, gh, false), _ => even_patches::<MUSE_PATCH>(img, gw, gh, true) }), seen: OnceLock::new() })
     }
+    /// MiniCPM-o: patches across and down of the overview and of every tile.
+    pub fn tiles(&self) -> Vec<(usize, usize)> { self.canvas.as_ref().map_or(vec![], |c| c.tiles.iter().map(|t| (t.0 * 4, t.1 * 4)).collect()) }
     pub fn take_patches(&self) -> Vec<f32> { std::mem::take(&mut *self.patches.lock().unwrap()) }
     /// Runs `f` on the patches without taking them out, so a failed read can be tried again.
     pub fn with_patches(&self, f: impl FnOnce(&[f32])) {
@@ -495,10 +516,10 @@ impl Picture {
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.tokens() as u64).map(|i| {
             let x = (self.id ^ i.wrapping_mul(0x9E37_79B9_7F4A_7C15)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse | Kind::Deep | Kind::Gemma => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32 }
+            1 << 31 | match self.kind { Kind::Nemo | Kind::Muse | Kind::Deep | Kind::Gemma => (x >> 33) as u32, Kind::Qwen => (self.gw as u32) << 21 | (x >> 43) as u32, Kind::MiniCpm => canvas::stand_in(&self.canvas.as_ref().unwrap().cells[i as usize], x) }
         })
     }
-    /// What the model gets instead of token embeddings, H values per token; after `Eyes::read`.
+    /// What the model gets instead of token embeddings, H values per token (for MiniCPM-o without its marks); after `Eyes::read`.
     pub fn seen(&self) -> Option<&[f32]> { self.seen.get().map(|v| &v[..]) }
 }
 
@@ -573,7 +594,7 @@ pub fn as_bf16<'a>(d: &'a [u8], ty: u32, name: &str) -> Result<std::borrow::Cow<
 pub fn usable(file: &Path, kind: Kind, width: usize) -> Result<(), String> {
     let g = Gguf::open(file)?;
     if Kind::of(&g) != Some(kind) { return Err(format!("{} is not a picture reader for this model", file.display())); }
-    if g.int("clip.vision.projection_dim").is_some_and(|x| x as usize != width) { return Err(format!("{} belongs to a model of another size", file.display())); }
+    if g.int("clip.vision.projection_dim").is_some_and(|x| x != 0 && x as usize != width) { return Err(format!("{} belongs to a model of another size", file.display())); }
     let quant: &[u32] = match kind { Kind::Muse => &[gguf::Q8_0, gguf::Q4_1], Kind::Nemo => &[gguf::Q8_0], _ => &[] };
     match g.tensors.values().find(|t| t.dims.len() > 1 && ![gguf::BF16, gguf::F16, gguf::F32].contains(&t.ty) && !quant.contains(&t.ty)) {
         Some(t) => Err(format!("{}: {} is quantized; pictures need the BF16 or the F16 file{}", file.display(), t.name, if kind == Kind::Nemo { ", or Q8_0" } else { "" })),
@@ -813,6 +834,7 @@ pub fn see(reader: &Path, file: &str, out: Option<&str>, card: Option<usize>, me
         Some(Kind::Muse) => see_with::<crate::muse::eyes::Eyes>(Kind::Muse, reader, file, out, card, memory),
         Some(Kind::Deep) => see_with::<crate::deepseek::eyes::Eyes>(Kind::Deep, reader, file, out, card, memory),
         Some(Kind::Gemma) => see_with::<crate::gemma::eyes::Eyes>(Kind::Gemma, reader, file, out, card, memory),
+        Some(Kind::MiniCpm) => see_with::<crate::minicpm::eyes::Eyes>(Kind::MiniCpm, reader, file, out, card, memory),
         None => Err(format!("{} is not a picture reader for these models", reader.display())),
     }
 }

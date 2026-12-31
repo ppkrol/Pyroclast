@@ -1,0 +1,20 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 8 cores, AVX2 | other programs hold 1.2 GiB of VRAM, reserving 4.00
+  page-locked 0.3 GiB of RAM in 0.0 s
+  weights loaded after 1.4 s (1.26 GiB in VRAM)
+  page-locked 18.6 GiB of RAM in 2.2 s
+  ready after 9.3 s: 9969 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 75 us per expert over PCIe
+  reading prompts: this processor takes 2.0 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 4.1 times to calculate, and gets less to do
+  picture reader in RAM (1.0 GiB)
+This image shows a highway scene with a view of the Perth city skyline in Western Australia. The road signs indicate directions to:
+
+- Graham Farmer Freeway (Route 5) towards East Perth and Welshpool (Exit 700 m)
+- James Street & Wellington Street (Route 65) (Exit 1 km)
+
+There is also a speed limit sign showing 100 km/h. In the background, you can see several high-rise buildings, including the BankWest Tower (the building with the spire), and the Perth Arena (the white, wave-like
+
+read 328 tokens in 0.24 s | wrote 120: 236.9 tok/s, 98.8% of experts in VRAM, 4.0 cold per token, CPU 0.24 ms per token, 80 swaps, 0.99 tokens per pass (0 of 0 guesses right)
+
+
+position    327: mean KL 0.000004, worst 0.000027, same best token 13/13
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes
+  indexer: none in this model

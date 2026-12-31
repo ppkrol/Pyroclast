@@ -160,7 +160,11 @@ fn eyes_file(a: &Args) -> Option<PathBuf> {
     let near = |kind: picture::Kind, wide: i64| gguf::draft_near(&dir, is, |g| picture::Kind::of(g) == Some(kind) && g.int("clip.vision.projection_dim").is_none_or(|n| n == wide));
     let (family, next) = family_guess(a);
     if family == tok::Family::DeepSeek { return find(dir, picture::Kind::Deep).or_else(|| find(up, picture::Kind::Deep)); }
-    if family == tok::Family::MiniCpm { return None; } // its picture reader is not supported yet
+    if family == tok::Family::MiniCpm {
+        // under another name, and in a folder `vision` beside the model
+        let any = |d: PathBuf| std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gguf") && p.to_string_lossy().contains("vision") && gguf::Gguf::open(p).is_ok_and(|g| picture::Kind::of(&g) == Some(picture::Kind::MiniCpm)));
+        return any(dir.join("vision")).or_else(|| any(dir.clone())).or_else(|| find(dir, picture::Kind::MiniCpm));
+    }
     if family == tok::Family::Gemma {
         let wide = gguf::Gguf::open(&model_dir(a).ok()?).ok()?.int("gemma4.embedding_length")?;
         let of = |f: PathBuf| gguf::Gguf::open(&f).is_ok_and(|g| g.int("clip.vision.projection_dim") == Some(wide)).then_some(f);

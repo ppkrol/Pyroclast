@@ -1,6 +1,7 @@
 // MiniCPM-o 5.5 on the GPU: what a pass and a prompt's chunk launch. Included by mod.rs after src/engine.rs.
 // The linear attention's states are kept as Qwen4's are, one for every token of a pass; keys and values lie at the end of the arena, in
 // blocks of 4096 positions growing downwards.
+use super::canvas::Cursor;
 use crate::gemma::{cut, unit, units, Attn as Whole, UNITS};
 
 /// Numbers in an expert's input, and its result.
@@ -116,6 +117,7 @@ struct Scratch {
     /// a projection, its convolution, queries, the attention's parts and what they weigh, its result
     proj: Ptr, conv: Ptr, q: Ptr, apart: Ptr, dots: Ptr, o: Ptr,
     logits: Ptr, route: Ptr, sy: Ptr, ey: Ptr, sg: Ptr, part: Ptr, inter: Ptr, groups: Ptr, tasks: Ptr,
+    place: Ptr, // positions of a chunk's tokens, with pictures
     list: Ptr, hist: Ptr, meta: Ptr, cnt: Ptr, red: Ptr, vocab: Ptr, token: Ptr, // drawing a token
 }
 #[derive(Default)]
@@ -126,7 +128,7 @@ impl Scratch {
     fn fixed(v: &mut Vram) -> Scratch {
         Scratch {
             route: v.get(2048), sy: v.get(VT * XM * 4), ey: v.get(VT * KX * XM * 4), sg: v.get(256), hist: v.get(ABATCH * 2048 * 4), meta: v.get(ABATCH * 16), cnt: v.get(ABATCH * 1024),
-            red: v.get(VT * 2048), vocab: v.get(VT * LOGITS * 4), token: v.get(256), list: v.get(VT * 2048 * 4), ..Scratch::default()
+            red: v.get(VT * 2048), vocab: v.get(VT * LOGITS * 4), token: v.get(256), list: v.get(VT * 2048 * 4), place: v.get((1 << 15) * 8), ..Scratch::default()
         }
     }
     /// The same scratch with the buffers whose size depends on the number of tokens `c` in a chunk taken from `get`.
@@ -165,7 +167,23 @@ impl Engine {
     fn uncut(&self, _: usize, t: usize) -> usize { t }
     fn prompt_pairs(&mut self, _: &[u32], _: usize, _: usize) {}
     fn restored(&self) {}
-    fn turned(&mut self) { self.placed = (0, 0, 0); }
+    /// Without a table: what all tokens behind the present ones are moved by.
+    fn turned(&mut self) {
+        let mut c = Cursor::default();
+        for &t in &self.tokens { c.step(t); }
+        self.placed = (0, 0, self.tokens.len() as i32 - c.next() as i32);
+    }
+    /// The positions of the chunk `ids`, if there are pictures in it.
+    fn place_tokens(&mut self, ids: &[u32]) {
+        if !ids.iter().any(|t| t >> 31 == 1) && self.tokens.last().is_none_or(|t| t >> 31 == 0) { return; } // `placed.2` holds from the last picture on
+        let (pos, mut c) = (self.tokens.len(), Cursor::default());
+        for &t in &self.tokens { c.step(t); }
+        let v: Vec<[u32; 2]> = ids.iter().map(|&t| c.step(t)).collect();
+        self.main.copy_h2d(self.sc.place, v.as_ptr() as _, v.len() * 8);
+        self.main.sync();
+        let end = (pos + ids.len()) as i32;
+        self.placed = (self.sc.place.wrapping_sub((pos * 8) as Ptr), end, end - c.next() as i32);
+    }
     fn profile_decode(&mut self) { println!("no timings of single kernels for this model: PYROCLAST_STAMPS=1 with bench"); }
     pub fn profile_prefill(&mut self) {}
     pub fn verify_indexer(&self) -> Result<String, String> { Ok("none in this model".into()) }
@@ -290,7 +308,22 @@ impl Engine {
         let (t, pos, k, mk, s, eps) = (ids.len(), self.tokens.len(), self.k, self.near.k, self.main, m.eps);
         let host0 = Instant::now();
         for (i, &id) in ids.iter().enumerate() { unsafe { *self.h_ids.add(i) = word(id) }; }
+        // a picture's marks are words of their own
+        for (at, p) in &self.pictures {
+            let cells = &p.canvas.as_ref().expect("a picture for this model").cells;
+            for x in pos.max(*at)..(pos + t).min(at + cells.len()) { if cells[x - at].mark != 0 { unsafe { *self.h_ids.add(x - pos) = cells[x - at].mark }; } }
+        }
+        self.place_tokens(ids);
         s.launch(mk.words, (t as u32, 1), (H / 32) as u32, &WordA { table: m.words, ids: p(self.h_ids), h: self.sc.h });
+        for (at, p) in &self.pictures {
+            for (first, had, n) in p.canvas.iter().flat_map(|c| c.seen()) {
+                let (from, to) = (pos.max(at + first), (pos + t).min(at + first + n));
+                if from >= to { continue; }
+                s.sync(); // what the reader saw takes the place of the words
+                s.copy_h2d(self.sc.h + ((from - pos) * H * 4) as Ptr, p.seen().expect("read before the prompt")[(had + from - at - first) * H..].as_ptr() as _, (to - from) * H * 4);
+            }
+        }
+        if !self.pictures.is_empty() { s.sync(); }
         self.flush();
         let ring0 = self.ring;
         let subs: Vec<(usize, usize)> = (0..t).step_by(SUB).map(|o| (o, SUB.min(t - o))).collect();
@@ -356,6 +389,7 @@ impl Engine {
             if b % 8 == 7 { self.flush(); }
         }
         self.ring = (ring0 + subs.len()) % self.states;
+        (self.placed.0, self.placed.1) = (0, 0); // what follows is text
         let t1 = Instant::now();
         s.sync();
         self.times[4] += t1.elapsed().as_secs_f64();

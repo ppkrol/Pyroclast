@@ -1,6 +1,6 @@
 # MiniCPM-o 5.5: the language model
 
-Text only: pictures, hearing and speech are not supported yet. Files from [openbmb/MiniCPM-o-5_5-gguf](https://huggingface.co/openbmb/MiniCPM-o-5_5-gguf), checksums compared.
+Text only; pictures came after this page: [2026-12-31-minicpm-o-pictures](../2026-12-31-minicpm-o-pictures). Hearing and speech are not supported yet. Files from [openbmb/MiniCPM-o-5_5-gguf](https://huggingface.co/openbmb/MiniCPM-o-5_5-gguf), checksums compared.
 
 **Machine:** Radeon RX 7900 XTX (24 GB, driver 32.0.32029.2010), Ryzen 7 5800X3D, 64 GB DDR4-3000, Windows 11, ROCm 10.2. No other card was tried.
 

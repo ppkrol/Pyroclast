@@ -119,7 +119,7 @@ pub fn advised(family: tok::Family, thinks: bool) -> (f64, f64, f64, f64) {
 /// Whether the model is to think at all.
 pub fn thinks(body: &J, tk: &Tokenizer) -> bool {
     if ["reasoning_budget_tokens", "thinking_budget_tokens"].iter().find_map(|k| body.get(k)).and_then(|n| n.num()) == Some(0.0) { return false; }
-    match tk.family { tok::Family::Qwen if tk.next => !matches!(crate::flash::chat::effort(body), Ok(None)), tok::Family::Qwen => crate::qwen4::chat::effort(body) != Ok("off"), tok::Family::MiniCpm => crate::minicpm::thinks(body) == Ok(true), _ => true } // the others want the same either way
+    match tk.family { tok::Family::Qwen if tk.next => !matches!(crate::flash::chat::effort(body), Ok(None)), tok::Family::Qwen => crate::qwen4::chat::effort(body) != Ok("off"), tok::Family::MiniCpm => crate::minicpm::chat::thinks(body) == Ok(true), _ => true } // the others want the same either way
 }
 /// Whether the request leaves it open how long the model may think: no effort, no limit, no word against thinking.
 pub fn thoughts_open(body: &J) -> bool {

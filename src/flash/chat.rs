@@ -24,6 +24,7 @@ pub fn effort(body: &J) -> Result<Option<&'static str>, String> {
 }
 /// A message's content without the white space around it; pictures keep their places.
 fn content(o: &mut Out, m: &J) -> Result<(), String> {
+    if o.tk.family == crate::tok::Family::MiniCpm && o.look.is_some() { if let Some(J::Arr(parts)) = m.get("content") { return crate::minicpm::chat::content(o, m, parts); } }
     let s = text(m)?;
     if o.look.is_some() && s.contains(PICTURE) { return o.content(m); }
     o.text(s.trim());
@@ -34,7 +35,7 @@ pub fn build(body: &J, tk: &Tokenizer, memory: &Memory, look: Option<Look>) -> R
     let msgs = body.get("messages").ok_or("'messages' is missing")?.arr();
     if msgs.is_empty() { return Err("'messages' is empty".into()); }
     let mut o = Out { tk, ids: vec![], buf: String::new(), look, pictures: vec![] };
-    let effort = if tk.family == crate::tok::Family::MiniCpm { crate::minicpm::thinks(body)?.then_some("") } else { effort(body)? };
+    let effort = if tk.family == crate::tok::Family::MiniCpm { crate::minicpm::chat::thinks(body)?.then_some("") } else { effort(body)? };
     let choice = body.get("tool_choice");
     let tools = if choice.and_then(|c| c.str()) == Some("none") { vec![] } else { tools(body) };
 

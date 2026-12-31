@@ -248,3 +248,67 @@ template <class F> DEV void gated(const MiniArgs& m) {
 }
 KERNEL WG(256) void d_gated(MiniArgs a) { gated<f32>(a); }
 KERNEL WG(256) void p_gated(MiniArgs a) { gated<f16>(a); }
+
+// ================================================================ picture reader (src/minicpm/eyes.rs)
+// Its 27 layers run on the reader's kernels in qwen4.cpp, which has the same sizes. Here is what only this one has: after layer 6 the patches of
+// every 2 x 2 look at each other and become one. All in FP32.
+#define VD 1152
+#define VHD 72                                             // numbers of a head, of 16
+struct EWinArgs { const f32* x; f32* y; i32 gw, pad; };    // x: [patch][queries | keys | values], gw: patches across
+// One group for four patches and a head: y [patch][VD].
+KERNEL WG(96) void e_window(EWinArgs a) {
+    LDS f32 sums[3][16];
+    const int m = gid(), h = gidy(), l = tid(), w = a.gw / 2;
+    const i64 first = (i64)(m / w * 2) * a.gw + m % w * 2;
+    const bool in = l < VHD;
+    f32 q[4], k[4], v[4], s[16];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const f32* x = a.x + (first + (i >> 1) * a.gw + (i & 1)) * 3 * VD + h * VHD + (in ? l : 0);
+        q[i] = in ? x[0] : 0.0f; k[i] = in ? x[VD] : 0.0f; v[i] = in ? x[2 * VD] : 0.0f;
+    }
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        s[i] = lane_sum<32>(q[i >> 2] * k[i & 3]);
+        if ((l & 31) == 0) sums[l >> 5][i] = s[i];
+    }
+    barrier();
+#pragma unroll
+    for (int i = 0; i < 16; ++i) s[i] = (sums[0][i] + sums[1][i] + sums[2][i]) * 0.11785113019775793f;   // 1 / sqrt(72)
+    if (!in) return;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const f32 top = __builtin_fmaxf(__builtin_fmaxf(s[i * 4], s[i * 4 + 1]), __builtin_fmaxf(s[i * 4 + 2], s[i * 4 + 3]));
+        f32 all = 0, o = 0;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { const f32 p = __ocml_exp_f32(s[i * 4 + j] - top); all += p; o += p * v[j]; }
+        a.y[(first + (i >> 1) * a.gw + (i & 1)) * VD + h * VHD + l] = o / all;
+    }
+}
+struct ENormArgs { const f32* x; const f32* w; f32* y; i32 n; f32 eps; };  // w = factors, then what is added
+// The norm of four patches in a row.
+KERNEL WG(256) void e_norm4(ENormArgs a) {
+    constexpr int K = 4 * VD, EACH = K / 256;
+    LDS f32 sums[8];
+    const int at = tid() * EACH; const i64 o = (i64)gid() * K + at;
+    f32 v[EACH], s = 0;
+#pragma unroll
+    for (int i = 0; i < EACH; ++i) { v[i] = a.x[o + i]; s += v[i]; }
+    const f32 mean = over_group(s, sums) / K;
+    s = 0;
+#pragma unroll
+    for (int i = 0; i < EACH; ++i) { v[i] -= mean; s += v[i] * v[i]; }
+    const f32 r = rsqrt(over_group(s, sums) / K + a.eps);
+#pragma unroll
+    for (int i = 0; i < EACH; ++i) a.y[o + i] = v[i] * r * a.w[at + i] + a.w[K + at + i];
+}
+// Adds the mean of four patches in a row to y.
+KERNEL WG(128) void e_mean(ENormArgs a) {
+    const i64 m = gid();
+#pragma unroll
+    for (int c = 0; c < VD / 128; ++c) {
+        const int i = c * 128 + tid();
+        const f32* x = a.x + m * 4 * VD + i;
+        a.y[m * VD + i] += (x[0] + x[VD] + x[2 * VD] + x[3 * VD]) * 0.25f;
+    }
+}

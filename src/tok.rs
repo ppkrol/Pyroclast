@@ -50,6 +50,16 @@ pub mod qwen {
     pub const THINK_END: u32 = 248069;
 }
 
+/// What MiniCPM-o has besides Qwen's.
+pub mod mini {
+    pub const LINE: u32 = 198; // a line's end, an ordinary token
+    pub const IMAGE: u32 = 248078;
+    pub const IMAGE_END: u32 = 248079;
+    pub const SLICE: u32 = 248088;
+    pub const SLICE_END: u32 = 248089;
+    pub const IMAGE_ID: u32 = 248090;
+    pub const IMAGE_ID_END: u32 = 248091;
+}
 pub mod muse {
     pub const BEGIN: u32 = 200000;
     pub const END_OF_TEXT: u32 = 200001;
@@ -177,6 +187,9 @@ impl Tokenizer {
                 for (id, want) in [(qwen::END_OF_TEXT, "<|endoftext|>"), (qwen::START, "<|im_start|>"), (qwen::END, "<|im_end|>"), (qwen::SEE, "<|vision_start|>"), (qwen::SEE_END, "<|vision_end|>"), (qwen::IMG, "<|image_pad|>"), (qwen::CALL, "<tool_call>"), (qwen::CALL_END, "</tool_call>"), (qwen::THINK, "<think>"), (qwen::THINK_END, "</think>")] {
                     if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want}: this Qwen tokenizer is not supported")); }
                 }
+                if family == Family::MiniCpm { for (id, want) in [(mini::LINE, "\u{10a}"), (mini::IMAGE, "<image>"), (mini::IMAGE_END, "</image>"), (mini::SLICE, "<slice>"), (mini::SLICE_END, "</slice>"), (mini::IMAGE_ID, "<image_id>"), (mini::IMAGE_ID_END, "</image_id>")] {
+                    if toks.get(id as usize).map(|t| &t[..]) != Some(want.as_bytes()) { return Err(format!("token {id} is not {want:?}: this MiniCPM tokenizer is not supported")); }
+                } }
                 (0..qwen::END_OF_TEXT, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL })
             }
             Family::Muse => {

@@ -4,7 +4,7 @@ use crate::json::J;
 use crate::prompt::{meaning_of, role, url, Look, Memory, Out, Prompt, Start, PICTURE};
 use crate::tok::{qwen::*, Tokenizer};
 
-fn part(p: &J) -> Result<&str, String> {
+pub fn part(p: &J) -> Result<&str, String> {
     match p.get("type").and_then(|t| t.str()).unwrap_or("text") {
         _ if p.str().is_some() => Ok(p.str().unwrap()),
         "text" | "input_text" | "output_text" => Ok(p.get("text").and_then(|t| t.str()).unwrap_or("")),
