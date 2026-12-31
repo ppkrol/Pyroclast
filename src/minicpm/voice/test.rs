@@ -92,20 +92,6 @@ pub fn vocoder(v: &mut Voice, dir: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-/// The head of a WAV file with `n` bytes of samples, 16 bits each.
-pub fn wav_head(n: usize) -> Vec<u8> {
-    let n = n as u32;
-    let mut o = b"RIFF".to_vec();
-    o.extend((36 + n).to_le_bytes());
-    o.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
-    o.extend((RATE as u32).to_le_bytes());
-    o.extend((RATE as u32 * 2).to_le_bytes());
-    o.extend(b"\x02\0\x10\0data");
-    o.extend(n.to_le_bytes());
-    o
-}
-pub fn wav(pcm: &[f32]) -> Vec<u8> { [wav_head(pcm.len() * 2), pcm16(pcm)].concat() }
-pub fn pcm16(pcm: &[f32]) -> Vec<u8> { pcm.iter().flat_map(|x| ((x * 32767.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes()).collect() }
 /// The small Llama on words and thoughts from files, made to say what the reference said: how far its scores are from the reference's.
 /// words.i32: how many, whether they are the last, the words, how many sounds, the sounds; thoughts.f32; t-scores.f32, one row per sound and one for the end.
 pub fn speaker(v: &mut Voice, dir: &Path) -> Result<(), String> {

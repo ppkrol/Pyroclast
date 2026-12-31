@@ -197,7 +197,7 @@ fn say(a: &Args) -> Result<(), String> {
         for (n, b) in [("ids.i32", bytes(w.iter().map(|x| x.to_le_bytes()).collect())), ("thoughts.f32", bytes(h.iter().map(|x| x.to_le_bytes()).collect())), ("chat.i32", bytes(ids.iter().chain(&words).map(|x| x.to_le_bytes()).collect()))] { std::fs::write(Path::new(d).join(n), b).map_err(|e| format!("{d}/{n}: {e}"))?; }
     }
     let secs = pcm.len() as f64 / minicpm::voice::RATE as f64;
-    std::fs::write(out, minicpm::voice::test::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
+    std::fs::write(out, minicpm::voice::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
     eprintln!("{secs:.1} s of speech in {:.2} s ({:.0} ms for its sounds, {:.0} ms to make them heard): {out}", t0.elapsed().as_secs_f64(), t.told.speaking, t.told.sounding);
     Ok(())
 }
@@ -619,7 +619,7 @@ fn chat(a: &Args) -> Result<(), String> {
     if let Some(v) = &mut voice {
         v.end(over, &mut |p| { pcm.extend_from_slice(p); true })?;
         let out = a.str("speak").unwrap();
-        std::fs::write(out, minicpm::voice::test::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
+        std::fs::write(out, minicpm::voice::wav(&pcm)).map_err(|e| format!("{out}: {e}"))?;
         eprintln!("\n\n{:.1} s of speech ({:.0} ms for its sounds, {:.0} ms to make them heard): {out}", pcm.len() as f64 / minicpm::voice::RATE as f64, v.told.speaking, v.told.sounding);
         e.overhear(0);
     }

@@ -190,6 +190,28 @@ impl Voice {
     pub fn move_to(&mut self, s: Stream) { self.card.s.sync(); self.card.s = s; self.speaker.card.s = s; self.flow.card.s = s; self.wave.card.s = s; }
 }
 
+/// The head of a WAV file with `n` bytes of samples, 16 bits each.
+pub fn wav_head(n: usize) -> Vec<u8> {
+    let n = n as u32;
+    let mut o = b"RIFF".to_vec();
+    o.extend((36 + n).to_le_bytes());
+    o.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    o.extend((RATE as u32).to_le_bytes());
+    o.extend((RATE as u32 * 2).to_le_bytes());
+    o.extend(b"\x02\0\x10\0data");
+    o.extend(n.to_le_bytes());
+    o
+}
+pub fn wav(pcm: &[f32]) -> Vec<u8> { [wav_head(pcm.len() * 2), pcm16(pcm)].concat() }
+pub fn pcm16(pcm: &[f32]) -> Vec<u8> { pcm.iter().flat_map(|x| ((x * 32767.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes()).collect() }
+
+#[test] fn a_wav_file() {
+    let w = wav(&[0.0, 1.0, -1.0, 2.0]);
+    assert_eq!(w.len(), 52);
+    assert_eq!((&w[..4], &w[4..8], &w[8..16]), (&b"RIFF"[..], &44u32.to_le_bytes()[..], &b"WAVEfmt "[..]));
+    assert_eq!((&w[24..28], &w[40..44]), (&24000u32.to_le_bytes()[..], &8u32.to_le_bytes()[..]));
+    assert_eq!(w[44..], [0, 0, 0xff, 0x7f, 1, 0x80, 0xff, 0x7f], "what is too loud is cut off");
+}
 #[test] fn dice_are_fair() {
     let mut d = Dice::new(1);
     let v: Vec<f64> = (0..100000).map(|_| d.normal() as f64).collect();

@@ -1,0 +1,10 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 8 cores, AVX2 | other programs hold 0.9 GiB of VRAM, reserving 4.00
+  page-locked 0.5 GiB of RAM in 0.1 s
+  the voice takes 1.52 GiB of VRAM (loaded in 1.6 s)
+  weights loaded after 3.7 s (3.48 GiB in VRAM)
+  page-locked 32.3 GiB of RAM in 3.6 s
+  ready after 15.5 s: 5020 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 130 us per expert over PCIe
+  reading prompts: this processor takes 3.5 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 4.6 times to calculate, and gets less to do
+prompt 5000, temperature 0, text 3a168e58: control 150/150 identical, guessed 150/150 identical (101 passes, 49 guesses right, 160 against 132 tok/s)
+prompt 5000, temperature 0.7, text 47e58f3a: control 150/150 identical, guessed 150/150 identical (106 passes, 44 guesses right, 145 against 123 tok/s)
+prompt 5000, temperature 1, text 09e53748: control 150/150 identical, guessed 150/150 identical (139 passes, 11 guesses right, 154 against 150 tok/s)

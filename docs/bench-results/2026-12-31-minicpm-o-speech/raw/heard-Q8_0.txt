@@ -1,0 +1,19 @@
+en1 100% {'seconds': 28.72, 'first_ms': 215, 'tokens_ms': 2184, 'sound_ms': 939} 
+  said : A refrigerator works by using a compressor to circulate a special fluid called refrigerant through a closed system. This refrigerant absorbs heat from the inside of the fridge as it evaporates into a gas, making the interior cold. 
+  heard: A refrigerator works by using a compressor to circulate a special fluid called refrigerant through a closed system. This refrigerant absorbs heat from the inside of the fridge as it evaporates into a gas, making the interior cold.
+en2 96% {'seconds': 14.52, 'first_ms': 213, 'tokens_ms': 1109, 'sound_ms': 480} 
+  said : A fox spotted a crow with a shiny cheese. "Your voice is legendary!" he flattered. The crow, proud, opened her beak to sing—and dropped the cheese. The fox caught it and vanished, leaving the crow with nothing but a lesson in flat 
+  heard: A fox spotted a crow with a shiny cheese. "Your voice is legendary," he flattered. The crow, proud, opened her beak to sing and dropped the cheese. The fox caught it and vanished, leaving the crow with nothing but a lesson in flat
+en3 98% {'seconds': 20.44, 'first_ms': 219, 'tokens_ms': 1547, 'sound_ms': 675} 
+  said : Establishing a consistent bedtime routine helps signal to your body that it is time to wind down, while keeping your bedroom cool and dark creates an environment conducive to deep rest. Additionally, avoiding screens and bright li 
+  heard: Ensuring a consistent bedtime routine helps signal to your body that it is time to wind down, while keeping your bedroom cool and dark creates an environment conducive to deep rest. Additionally, avoiding screens and bright lights
+en4 100% {'seconds': 28.8, 'first_ms': 224, 'tokens_ms': 2153, 'sound_ms': 938} 
+  said : Start your morning at the Colosseum to explore ancient Roman history and architecture. Spend the afternoon wandering through the Roman Forum and Palatine Hill to see ruins of the empire's heart. In the evening, visit the Trevi Fou 
+  heard: Start your morning at the Colosseum to explore ancient Roman history and architecture. Spend the afternoon wandering through the Roman Forum and Palatine Hill to see ruins of the empire's heart. In the evening, visit the Trevi Fou
+en5 95% {'seconds': 69.24, 'first_ms': 225, 'tokens_ms': 5302, 'sound_ms': 2270} 
+  said : A **black hole** is a place in space where gravity is so strong that nothing can escape from it, not even light.  Here is a simple way to picture it:  1.  **It’s like a cosmic vacuum cleaner:** Imagine a hole in the fabric of spac 
+  heard: *A black hole is a place in space where gravity is so strong that nothing can escape from it, not even light. Here is a simple way to picture it: e.g., it's like a cosmic vacuum cleaner. Imagine a hole in the fabric of space that 
+en6 100% {'seconds': 8.04, 'first_ms': 215, 'tokens_ms': 607, 'sound_ms': 259} 
+  said : Boil fresh water, pour it over your tea leaves or bag, and let it steep for the recommended time before removing the leaves and enjoying. 
+  heard: Boil fresh water, pour it over your tea leaves or bag, and let it steep for the recommended time, before removing the leaves and enjoying.
+all: 433 words, 169.8 s, 97.6% alike; 109 ms per second of speech; the first sound after 213 to 225 ms

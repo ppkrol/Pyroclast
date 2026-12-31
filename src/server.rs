@@ -499,7 +499,7 @@ impl Talk {
     /// Hands out sound. Whether to go on.
     fn sound(&mut self, p: &[f32]) -> bool {
         if self.first_sound.is_none() { self.first_sound = Some(self.first.elapsed().as_secs_f64() * 1000.0); }
-        if self.job.to.send(Event::Sound(crate::minicpm::voice::test::pcm16(p))).is_err() { self.job.cancel.store(true, SeqCst); }
+        if self.job.to.send(Event::Sound(crate::minicpm::voice::pcm16(p))).is_err() { self.job.cancel.store(true, SeqCst); }
         !self.job.cancel.load(Relaxed)
     }
     /// The last pieces, the numbers, and a line for the window.
@@ -1049,7 +1049,7 @@ fn whole(s: &mut TcpStream, rq: &Request, ev: &Receiver<Event>, id: &str, made: 
                 if let Some(form) = aloud.filter(|_| !text.is_empty() || calls.is_empty()) {
                     let voice = audio_id(id);
                     remember(sh, &voice, &text);
-                    let data = if form == crate::minicpm::chat::Sound::Wav { [crate::minicpm::voice::test::wav_head(sound.len()), std::mem::take(&mut sound)].concat() } else { std::mem::take(&mut sound) };
+                    let data = if form == crate::minicpm::chat::Sound::Wav { [crate::minicpm::voice::wav_head(sound.len()), std::mem::take(&mut sound)].concat() } else { std::mem::take(&mut sound) };
                     m += &format!(",\"audio\":{{\"id\":\"{voice}\",\"data\":\"{}\",\"transcript\":{},\"expires_at\":{}}}", crate::picture::to_base64(&data), q(&text), made + 86400);
                 }
                 if !think.is_empty() { m += &format!(",\"reasoning_content\":{}", q(&think)); }

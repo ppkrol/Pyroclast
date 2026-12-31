@@ -1,0 +1,50 @@
+loaded in 1.7 s; VRAM: words to sound tokens 621, tokens to frames 798, frames to sound 136 MiB
+F:/minicpm-ref/ttsdata/en: 22 words, 174 rows of scores: mean KL 4.6e-8, worst 3.0e-7, same best sound 174 of 174
+  a sound token 3.34 ms, 95 of 100 within 3.94: 83 ms a second; hearing ten words 4.3 ms
+F:/minicpm-ref/ttsdata/random: 24 words, 697 rows of scores: mean KL 4.3e-8, worst 5.1e-7, same best sound 697 of 697
+  a sound token 3.39 ms, 95 of 100 within 3.73: 85 ms a second; hearing ten words 4.5 ms
+F:/minicpm-ref/t2wdata/en: 342 frames, 164160 samples
+  conformer: relative error 4.3e-7 (127.2 dB), worst row 8.4e-7
+  frames: relative error 3.5e-7 (129.1 dB), worst row 6.5e-7
+  pitch: 2.2e-3 Hz off at most, of up to 380
+  sound: relative error 1.2e-3 (58.6 dB), worst row 1.0e-2
+  a whole window (a second): frames 29.8 ms, sound 7.2 ms; 95 of 100 within 30.1 and 7.5
+  vocoder alone, [50] frames at a time: relative error 4.9e-5 (86.2 dB), worst row 3.7e-4
+  vocoder alone, [7, 1, 13, 56, 2, 22] frames at a time: relative error 4.9e-5 (86.2 dB), worst row 3.7e-4
+F:/minicpm-ref/t2wdata/last1: 2 frames, 960 samples
+  conformer: relative error 5.3e-7 (125.5 dB), worst row 6.0e-7
+  frames: relative error 3.4e-7 (129.5 dB), worst row 3.8e-7
+  pitch: 4.4e-6 Hz off at most, of up to 1
+  sound: relative error 1.1e-5 (99.1 dB), worst row 1.4e-5
+  vocoder alone, [50] frames at a time: relative error 9.4e-6 (100.5 dB), worst row 1.1e-5
+  vocoder alone, [7, 1, 13, 56, 2, 22] frames at a time: relative error 9.4e-6 (100.5 dB), worst row 1.1e-5
+F:/minicpm-ref/t2wdata/last5: 10 frames, 4800 samples
+  conformer: relative error 5.0e-7 (126.1 dB), worst row 6.1e-7
+  frames: relative error 3.3e-7 (129.6 dB), worst row 4.3e-7
+  pitch: 4.0e-4 Hz off at most, of up to 237
+  sound: relative error 1.4e-5 (97.0 dB), worst row 2.6e-5
+  vocoder alone, [50] frames at a time: relative error 5.1e-6 (105.8 dB), worst row 1.4e-5
+  vocoder alone, [7, 1, 13, 56, 2, 22] frames at a time: relative error 5.1e-6 (105.8 dB), worst row 1.4e-5
+F:/minicpm-ref/t2wdata/last28: 56 frames, 26880 samples
+  conformer: relative error 4.7e-7 (126.5 dB), worst row 1.1e-6
+  frames: relative error 3.9e-7 (128.2 dB), worst row 7.8e-7
+  pitch: 1.8e-4 Hz off at most, of up to 427
+  sound: relative error 4.4e-5 (87.2 dB), worst row 1.5e-4
+  a whole window (a second): frames 30.5 ms, sound 5.9 ms; 95 of 100 within 30.6 and 6.4
+  vocoder alone, [50] frames at a time: relative error 1.0e-5 (100.0 dB), worst row 3.0e-5
+  vocoder alone, [7, 1, 13, 56, 2, 22] frames at a time: relative error 1.0e-5 (100.0 dB), worst row 3.0e-5
+F:/minicpm-ref/t2wdata/short: 36 frames, 17280 samples
+  conformer: relative error 4.6e-7 (126.8 dB), worst row 5.9e-7
+  frames: relative error 3.4e-7 (129.3 dB), worst row 5.0e-7
+  pitch: 1.4e-3 Hz off at most, of up to 441
+  sound: relative error 3.5e-4 (69.2 dB), worst row 1.1e-3
+  vocoder alone, [50] frames at a time: relative error 4.2e-5 (87.6 dB), worst row 1.3e-4
+  vocoder alone, [7, 1, 13, 56, 2, 22] frames at a time: relative error 4.2e-5 (87.6 dB), worst row 1.3e-4
+F:/minicpm-ref/t2wdata/long: 506 frames, 242880 samples
+  conformer: relative error 4.4e-7 (127.2 dB), worst row 7.4e-7
+  frames: relative error 3.6e-7 (128.8 dB), worst row 8.9e-7
+  pitch: 3.5e-3 Hz off at most, of up to 434
+  sound: relative error 3.4e-3 (49.4 dB), worst row 3.6e-2
+  a whole window (a second): frames 29.9 ms, sound 7.2 ms; 95 of 100 within 30.0 and 7.5
+  vocoder alone, [50] frames at a time: relative error 2.4e-4 (72.4 dB), worst row 2.5e-3
+  vocoder alone, [7, 1, 13, 56, 2, 22] frames at a time: relative error 2.4e-4 (72.4 dB), worst row 2.5e-3

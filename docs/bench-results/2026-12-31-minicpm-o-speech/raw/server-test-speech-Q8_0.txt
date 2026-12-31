@@ -1,0 +1,10 @@
+ok      speaks: a WAV file and its transcript  | 15.8 s, {'seconds': 15.8, 'first_ms': 283, 'tokens_ms': 1228, 'sound_ms': 515}: A lighthouse is a tower equipped with a bright light to guide ships at
+ok      its own ears understand it  | 100% alike: A lighthouse is a tower, equipped with a bright light to guide ships at sea. It 
+ok      a spoken answer is known by its name afterwards  | read 22 of 91 tokens: Lighthouse
+ok      speaks while it writes: sound in a stream  | 100% alike, 16 pieces, the first after 194 ms
+ok      speaks a single word  | 0.96 s: Yes
+ok      thinks first, and says only the answer  | thought 613 letters, 2.1 s: Blue and yellow paint make green. | heard: Blue and yellow paint make green.
+ok      a tool call is not read aloud  | 0.0 s of speech, said: ''
+ok      a client leaves in the middle of speech, and nothing of it is in the next answer  | free after 0.1 s, then 100% alike: A lighthouse is a tower, equipped with a bright light to gui
+ok      other formats, spoken JSON and unknown answers get error 400
+ALL CHECKS PASSED
