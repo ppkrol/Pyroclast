@@ -6,7 +6,23 @@ connected to the language model yet: so far only `pyroclast hear --live on` uses
 **Machine:** Radeon RX 7900 XTX (24 GB, driver 32.0.32029.2010), Ryzen 7 5800X3D, 64 GB DDR4-3000, Windows 11, ROCm 10.2. No other card was tried.
 
 A second of sound becomes ten tokens. In a request it is a part `{"type": "input_audio", "input_audio": {"data": BASE64, "format": "wav"}}` of a user message or a tool's result, or an `audio_url` with a
-`data:` URL. WAV only (PCM of 8 to 32 bits or floats, any rate and number of channels, up to an hour).
+`data:` URL. WAV, MP3, M4A, AAC, FLAC and WebM, any rate and number of channels, up to an hour; Ogg too if ffmpeg is installed. What a file is, its first bytes say, not `format`.
+
+## Formats other than WAV
+
+Windows' own decoders open them (Media Foundation), and ffmpeg if those fail; on Linux ffmpeg alone (not tried there). Either works in a process of its own with a time limit. One second out of the middle of the same speech, against ffmpeg 9.0.2
+(`opens_like_ffmpeg` in `src/minicpm/decode.rs`):
+
+| File | Difference |
+| --- | ---: |
+| FLAC | none |
+| WebM (Opus) | -137.6 dB |
+| MP3, 128 kbit/s, 48 kHz | -72.5 dB |
+| MP3, variable, stereo, 44.1 kHz | -69.9 dB |
+| MP3, 32 kbit/s, 22 kHz, without any header | -72.6 dB |
+| M4A and AAC | -67.1 dB |
+
+The decoders hand out up to 36 ms more or less of the silence at the beginning. Of 360 damaged files, two M4A files kept Media Foundation busy without end: hence the process of its own. ffmpeg then opened the one that was tried, after 10 s.
 
 ## Speed
 
@@ -54,12 +70,17 @@ llama.cpp is 0.350 away from its patched self and Pyroclast 0.378 ([kl-exact.py]
   and damaged ones.
 - **Text as before**, Q4_K_M: `check` at 60, 2040 and 5000 (12 of 12, identical to the last bit), `same` at 5000 (200 tokens, temperatures 0, 0.7 and 1: identical).
 - **`chat --verify`** with the 30.3 s recording, Q4_K_M and Q8_0: writing and reading find the same best token 13 of 13 times, 2 to 6 tokens per pass identical to the last bit.
-- **`cargo test --release`** with all kernels for gfx1100: 363 passed.
+- **`cargo test --release`** with all kernels for gfx1100: 366 passed.
 - **Other models:** only `kernels/minicpm.cpp` changed among the kernels, so theirs are the same as before.
+
+- **MP3 and M4A** instead of the two WAV files: [the same 58 checks](raw/server-test-Q4_K_M-mp3-m4a.txt).
+
+**Empty answers, corrected after the first version of this page:** asked to think about two recordings, the model ended its thoughts with `<|tts_eos|>` in 13 of 40 answers (temperature 0.6), and there was no answer; with the same words as text in none of 40.
+That mark is now forbidden while it thinks: 0 of 40.
 
 **A fault found on the way:** `pyroclast logits --mode decode` with `--from` before the end of a recording (or a picture) handed stand-ins to the card as if they were words. The kernel read far behind the table, and Windows reset
 the driver once (LiveKernelEvent 141). Chats and the server never do this. The engine now refuses before it touches the card, and `logits` and `check` say why.
 
 Not as the authors do it: recordings in one message are heard one by one, not joined first, and an answer in writing does not begin with `<|tts_bos|>`.
 
-Not tried: RDNA 2 and RDNA 4 (the kernels compile for gfx1030 and gfx1200 and need no memory for registers), MP3 and other formats (refused).
+Not tried: RDNA 2 and RDNA 4 (the kernels compile for gfx1030 and gfx1200 and need no memory for registers).

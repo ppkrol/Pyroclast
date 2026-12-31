@@ -26,8 +26,9 @@ Layout:
   Pictures: `canvas.rs` cuts them up and says where each token stands (`Cursor` turns the stand-ins in the text into time, row and column; its known answers come from the authors' code), `eyes.rs` reads them with
   the `v_*` kernels of `qwen4a` and three of its own (`e_*`), `chat.rs` lays out the chat. `<image>` stands one row and column before the picture, as in the authors' code; llama.cpp puts it on the first token.
   How near the reader is to the authors' code: `docs/bench-results/2026-12-31-minicpm-o-pictures`
-  Recordings: `sound.rs` opens WAV files and makes the frames (`frames` of a whole recording, `Live` second by second), `ears.rs` turns them into tokens (kernels `h_*`; `Ears::hear` for a live one, which nothing but
-  `pyroclast hear --live on` uses yet). To the engine a recording is a `Picture` of `Kind::Sound`, whose stand-ins count on like words. It ends an answer with `<|tts_eos|>` or `<|im_end|>`; the first stays in the chat before the second.
+  Recordings: `sound.rs` opens WAV files, `decode.rs` all others (Media Foundation, or ffmpeg; always in a process of its own with a time limit, because damaged M4A files hung Media Foundation), and `sound.rs` makes the frames (`frames` of a whole recording, `Live` second by second), `ears.rs` turns them into tokens (kernels `h_*`; `Ears::hear` for a live one, which nothing but
+  `pyroclast hear --live on` uses yet). To the engine a recording is a `Picture` of `Kind::Sound`, whose stand-ins count on like words. It ends an answer with `<|tts_eos|>` or `<|im_end|>`; the first stays in the chat before the second,
+  and may not come while it thinks (`Rules::silent`): after recordings it often did, and there was no answer.
   How near the ears are to the authors' code: `docs/bench-results/2026-12-31-minicpm-o-sound`
 - Stand-ins for pictures and recordings (ids from 2^31 on) must never reach a decode pass: the kernel would read far behind the table of words, and Windows resets the driver. `feed` refuses them, `only_words` in `main.rs` says so before
 - `src/qwen4/nv.rs` Qwen4 files with NVFP4 experts (made for the Ember engine: experts NVFP4, word table FP8, the rest Q8_0). Their word

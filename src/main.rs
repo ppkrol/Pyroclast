@@ -53,7 +53,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
                   [--lan on|off]                                     other devices in this PC's network may use it too (default off); the page can switch it while a model runs
                   [--progress SEC]                                   print the speed every SEC seconds while reading and writing (default 0: only at the end)
   pyroclast ui [--port 8090] [--browser off] [--models DIR]           a page in the browser: start and stop models, settings, chat (also without the word ui)
-  pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--sound FILE.wav] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
+  pyroclast chat TEXT [--file DOCUMENT] [--picture FILE] [--sound FILE] [--system TEXT] [--effort none|low|high|max]   one answer, printed as it is written
   pyroclast bench [--pp 4096] [--tg 256] [--rounds 3]                speed of reading and writing
   pyroclast logits --ids FILE --from N --out FILE [--mode decode|prefill]   raw logits of both paths
   pyroclast check [--at 60,3000] [--n 12] [--text FILE]               do both paths give the same answers?
@@ -62,7 +62,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast profile                                                  time of every decode kernel
   pyroclast tokens TEXT | --file FILE                                token ids
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
-  pyroclast hear FILE.wav [--out FILE] [--live on]                   hears one recording with the ears of MiniCPM-o alone, whole or second by second
+  pyroclast hear FILE [--out FILE] [--live on]                       hears one recording with the ears of MiniCPM-o alone, whole or second by second
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
@@ -932,6 +932,7 @@ fn validate_progress_interval() {
 
 fn main() {
     if std::env::args().nth(1).is_some_and(|a| matches!(a.as_str(), "--version" | "-V" | "version")) { return println!("pyroclast {VERSION}"); }
+    if std::env::args().nth(1).as_deref() == Some(minicpm::decode::ITSELF) { if let Err(e) = minicpm::decode::itself() { eprintln!("{e}"); std::process::exit(1); } return; }
     if std::env::args().nth(1).is_some_and(|a| matches!(a.as_str(), "--help" | "-h" | "help")) { return println!("{USAGE}"); }
     let r = Args::parse(std::env::args().skip(1)).inspect(|a| NEXT_TESTS.store(a.str("model") == Some("flash-next"), std::sync::atomic::Ordering::Relaxed)).and_then(|a| { picture_tokens(&a)?; if let Some(p) = a.str("parts") { gguf::look_also(std::env::split_paths(p).collect()); } Ok(a) }).and_then(|a| match a.pos.first().map(|s| s.as_str()) {
         Some("probe") => gpu_wanted(&a).and_then(probe::run),
@@ -954,7 +955,7 @@ fn main() {
         Some("hear") => {
             let memory = picture::EyesMemory::parse(a.str("eyes-memory").unwrap_or("auto"))?;
             let live = match a.str("live") { None | Some("off") => false, Some("on") => true, Some(x) => return Err(format!("--live {x}: it is on or off")) };
-            ears_file(&a).ok_or("no ears found: use --ears FILE".to_string()).and_then(|f| minicpm::ears::hear(&f, a.pos.get(1).ok_or("hear needs a WAV file")?, a.str("out"), live, gpu_wanted(&a)?, memory))
+            ears_file(&a).ok_or("no ears found: use --ears FILE".to_string()).and_then(|f| minicpm::ears::hear(&f, a.pos.get(1).ok_or("hear needs a recording")?, a.str("out"), live, gpu_wanted(&a)?, memory))
         }
         Some("bench") => bench(&a),
         Some("logits") => logits(&a),

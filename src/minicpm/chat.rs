@@ -16,9 +16,8 @@ fn sound(p: &J) -> Option<Result<String, String>> {
     let of = |k: &str| p.get(k).and_then(|x| x.str().or_else(|| x.get("url").or(x.get("data"))?.str()));
     let kind = p.get("type").and_then(|t| t.str()).filter(|t| p.str().is_none() && matches!(*t, "input_audio" | "audio" | "audio_url"))?;
     let Some(d) = of(kind).or(of("audio_url")).or(of("input_audio")).or(of("audio")).or(of("url")) else { return Some(Err("an audio part has no recording".into())) };
-    if let Some(f) = p.get(kind).and_then(|x| x.get("format")).and_then(|f| f.str()).filter(|f| !f.eq_ignore_ascii_case("wav")) { return Some(Err(format!("recordings of the format '{f}' are not supported: please send wav"))); }
     if ["http:", "https:", "file:"].iter().any(|s| d.starts_with(s)) { return Some(Err("recordings must come along in the request; this server does not fetch links".into())); }
-    Some(Ok(if d.starts_with("data:audio/") { d.into() } else { format!("data:audio/wav;base64,{}", d.rsplit_once(',').map_or(d, |x| x.1)) }))
+    Some(Ok(if d.starts_with("data:audio/") { d.into() } else { format!("data:audio/any;base64,{}", d.rsplit_once(',').map_or(d, |x| x.1)) }))
 }
 /// A message made of parts: each on a line of its own, no white space around all of them, and every picture with its number in the chat before it.
 pub fn content(o: &mut Out, m: &J, parts: &[J]) -> Result<(), String> {
@@ -63,9 +62,10 @@ pub fn content(o: &mut Out, m: &J, parts: &[J]) -> Result<(), String> {
 }
 #[test] fn recordings_in_all_spellings() {
     let of = |s: &str| sound(&J::parse(s).unwrap());
-    let want = Some(Ok("data:audio/wav;base64,UklG".to_string()));
+    let of = |s: &str| of(s).map(|x| x.map(|u| u.rsplit_once(',').filter(|x| x.0.starts_with("data:audio/") && x.0.ends_with(";base64")).unwrap().1.to_string())); // its bytes say what it is
+    let want = Some(Ok("UklG".to_string()));
     for s in [r#"{"type":"input_audio","input_audio":{"data":"UklG","format":"wav"}}"#, r#"{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,UklG"}}"#,
-        r#"{"type":"audio_url","audio_url":{"url":"data:audio/wav;base64,UklG"}}"#, r#"{"type":"audio","audio":"UklG"}"#, r#"{"type":"audio","url":"data:audio/wav;base64,UklG"}"#] { assert_eq!(of(s), want, "{s}"); }
-    for s in [r#"{"type":"input_audio"}"#, r#"{"type":"input_audio","input_audio":{"data":"AAAA","format":"mp3"}}"#, r#"{"type":"audio_url","audio_url":{"url":"https://example.com/a.wav"}}"#] { assert!(matches!(of(s), Some(Err(_))), "{s}"); }
+        r#"{"type":"audio_url","audio_url":{"url":"data:audio/wav;base64,UklG"}}"#, r#"{"type":"input_audio","input_audio":{"data":"UklG","format":"mp3"}}"#, r#"{"type":"audio","audio":"UklG"}"#, r#"{"type":"audio","url":"data:audio/wav;base64,UklG"}"#] { assert_eq!(of(s), want, "{s}"); }
+    for s in [r#"{"type":"input_audio"}"#, r#"{"type":"audio_url","audio_url":{"url":"https://example.com/a.wav"}}"#] { assert!(matches!(of(s), Some(Err(_))), "{s}"); }
     for s in [r#"{"type":"text","text":"a"}"#, r#""input_audio""#, r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}"#] { assert_eq!(of(s), None, "{s}"); }
 }

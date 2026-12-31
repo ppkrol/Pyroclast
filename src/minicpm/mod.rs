@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 pub mod canvas;
 pub mod chat;
+pub mod decode;
 pub mod ears;
 pub mod eyes;
 pub mod model;

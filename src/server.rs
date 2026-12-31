@@ -825,6 +825,7 @@ fn plan(b: &J, tk: &Arc<Tokenizer>, ctx: usize, sh: &Shared) -> Result<Plan, (&'
     };
     // NemoChonk at `max` may begin to think in the middle of a call that it has to make, and the call would be lost
     let rules = if tk.family == Family::Tekken && p.start != prompt::Start::Text { Some(match rules { Some(r) => r, None => Rules::open(tk.clone(), &p.tools, false).map_err(bad)? }.no_thoughts()) } else { rules };
+    let rules = if tk.family == Family::MiniCpm && within_thought(&p.ids, &p.begun, tk) { Some(match rules { Some(r) => r, None => Rules::open(tk.clone(), &p.tools, true).map_err(bad)? }.silent()) } else { rules };
     // room for at least a short answer; the wording is the one clients know from llama.cpp
     if p.ids.len() + 64 > ctx { return Err(("exceed_context_size_error", format!("request ({} tokens) exceeds the available context size ({ctx} tokens), try increasing it", p.ids.len()))); }
     Ok((p, sp, stops.into_iter().filter(|s| !s.is_empty()).collect(), max, rules))

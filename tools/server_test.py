@@ -283,7 +283,7 @@ check("a tool call is still possible instead", s["finish"] == "tool_calls" and j
 
 # penalties; with Gemma the scores of all other words can be below zero here, and then a division alone never makes one of them the best:
 # it gets a little help, which alone (`weak`) is not enough. How soon the two together stop it depends on the file: with 26B in 8 bits after 86 words
-strong, little = (5, {"frequency_penalty": 0.1}) if arch == "gemma" else (1.8, {})
+strong, little = (5, {"frequency_penalty": 0.1}) if arch == "gemma" else (2.5 if arch == "minicpm" else 1.8, {})  # with 1.8 the third word is a tie for MiniCPM-o (0.01 apart)
 tale = {"messages": [u("Write a story of about 300 words about a lighthouse keeper who finds a letter.")], "temperature": 0, "max_tokens": 400, "reasoning_effort": "none"}
 kept = lambda: (lambda t: t["draft_n_accepted"] / t["predicted_n"])(post(tale)[1]["timings"])  # the share of words that were guessed ahead
 before = kept()
@@ -318,7 +318,7 @@ if h["vision"]:
     check("a picture from a tool", "green" in s["text"].lower(), s["text"][:60])
 check("damaged pictures and links get error 400", not h["vision"] or [post({"messages": [say({"type": "image_url", "image_url": {"url": x}}, "?")]})[0] for x in ("data:image/png;base64,AAAA", "https://example.com/a.png")] == [400] * 2)
 
-# recordings: --speech FILE.wav=WORD (twice, for two recordings of speech with a word that is said in each)
+# recordings: --speech FILE=WORD (twice, for two recordings of speech with a word that is said in each)
 wav = lambda b, form="wav": {"type": "input_audio", "input_audio": {"data": base64.b64encode(b).decode(), "format": form}}
 speech = [sys.argv[i + 1].rsplit("=", 1) for i, x in enumerate(sys.argv[:-1]) if x == "--speech"]
 if h.get("audio") and len(speech) >= 2:
@@ -335,9 +335,9 @@ if h.get("audio") and len(speech) >= 2:
     if h["vision"]:
         c = stream({"messages": [say(disc, two, "Which colour is the shape in the picture? And transcribe the recording.")], "temperature": 0}); t = c["text"].lower()
         check("a picture and a recording in one message", "green" in t and w2 in t, c["text"][:100].replace("\n", " "))
-elif h.get("audio"): print("        (recordings are not checked: give two with --speech FILE.wav=WORD)")
+elif h.get("audio"): print("        (recordings are not checked: give two with --speech FILE=WORD)")
 if h.get("audio"):
-    check("damaged recordings, other formats and links get error 400", [post({"messages": [say(x, "?")]})[0] for x in (wav(b"RIFF1234"), wav(b"ID3", "mp3"), {"type": "audio_url", "audio_url": {"url": "https://example.com/a.wav"}}, {"type": "input_audio"})] == [400] * 4)
+    check("damaged recordings, other formats and links get error 400", [post({"messages": [say(x, "?")]})[0] for x in (wav(b"RIFF1234"), wav(b"ID3", "mp3"), wav(b"#EXTM3U\nhttp://127.0.0.1:8083/a.mp3", "mp3"), {"type": "audio_url", "audio_url": {"url": "https://example.com/a.wav"}}, {"type": "input_audio"})] == [400] * 5)
 
 # a client that leaves: while writing, and while a long prompt is read
 def leave(body, wait):

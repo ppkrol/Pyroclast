@@ -1,4 +1,4 @@
-// Sound on its way to MiniCPM-o's ears: a WAV file is opened, brought to 16,000 samples a second and one channel, and turned into 100 frames a second of
+// Sound on its way to MiniCPM-o's ears: a recording is opened (WAV here, others by the system, see decode.rs), brought to 16,000 samples a second and one channel, and turned into 100 frames a second of
 // 80 numbers each, the logarithms of how loud it is around 80 pitches (Whisper's mel spectrogram). After the authors' processing_minicpmo.py: a recording
 // is cut every 30 seconds and each piece is judged by its own loudest moment; a live one is judged by the last 20 to 30 seconds.
 use crate::picture::each_chunk;
@@ -14,21 +14,21 @@ const BINS: usize = N / 2 + 1;
 /// Frames of a piece, and its samples.
 pub const PIECE: usize = 3000;
 const PIECE_SAMPLES: usize = PIECE * HOP;
-const LONGEST: usize = 3600 * RATE;
+pub const LONGEST_S: usize = 3600; // seconds
 type Frame = [f32; MELS];
 
 // ---------------------------------------------------------------- files
-/// The sound in a WAV file, as the model wants it.
+/// The sound in a file, as the model wants it.
 pub fn open(data: &[u8]) -> Result<Vec<f32>, String> {
-    let (pcm, rate) = wav(data)?;
-    if pcm.len() / rate >= LONGEST / RATE { return Err("a recording may be an hour long at most".into()); }
+    let (pcm, rate) = if data.starts_with(b"RIFF") { wav(data)? } else { super::decode::open(data)? };
+    if pcm.len() / rate >= LONGEST_S { return Err("a recording may be an hour long at most".into()); }
     Ok(resample(&pcm, rate))
 }
 /// The samples of a WAV file, its channels made one, and how many there are in a second.
-fn wav(d: &[u8]) -> Result<(Vec<f32>, usize), String> {
+pub fn wav(d: &[u8]) -> Result<(Vec<f32>, usize), String> {
     let le = |at: usize, n: usize| d.get(at..at + n).map(|b| b.iter().rev().fold(0u64, |v, &x| v << 8 | x as u64) as usize);
-    if d.get(..4) != Some(b"RIFF") || d.get(8..12) != Some(b"WAVE") { return Err("a recording must be a WAV file".into()); }
     let bad = || "the WAV file is damaged".to_string();
+    if d.get(..4) != Some(b"RIFF") || d.get(8..12) != Some(b"WAVE") { return Err(bad()); }
     let (mut at, mut form) = (12, None);
     loop {
         let (name, n) = (d.get(at..at + 4).ok_or("the WAV file has no sound in it")?, le(at + 4, 4).ok_or_else(bad)?);
@@ -41,22 +41,27 @@ fn wav(d: &[u8]) -> Result<(Vec<f32>, usize), String> {
             let (kind, channels, rate, bits) = form.ok_or_else(bad)?;
             if !(1..=64).contains(&channels) || !(1000..=768_000).contains(&rate) { return Err(bad()); }
             let data = &d[at.min(d.len())..at.saturating_add(n).min(d.len())]; // whoever writes a file while it is recorded cannot know its length
-            let one: fn(&[u8]) -> f32 = match (kind, bits) {
-                (1, 8) => |b| (b[0] as f32 - 128.0) / 128.0,
-                (1, 16) => |b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
-                (1, 24) => |b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8388608.0,
-                (1, 32) => |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0,
-                (3, 32) => |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                (3, 64) => |b| f64::from_le_bytes(b.try_into().unwrap()) as f32,
-                _ => return Err(format!("this kind of WAV file (format {kind}, {bits} bits) is not supported: please use PCM")),
-            };
-            let wide = bits / 8;
-            let v: Vec<f32> = data.chunks_exact(wide * channels).map(|x| x.chunks_exact(wide).map(one).sum::<f32>() / channels as f32).collect();
-            if v.iter().any(|x| !x.is_finite()) { return Err(bad()); }
-            return Ok((v, rate));
+            return Ok((mono(data, kind, bits, channels)?, rate));
         }
         at = at.saturating_add(n).saturating_add(n & 1);
     }
+}
+/// One channel out of all. `kind`: 1 for whole numbers, 3 for floats, as in WAV files.
+pub fn mono(data: &[u8], kind: usize, bits: usize, channels: usize) -> Result<Vec<f32>, String> {
+    let one: fn(&[u8]) -> f32 = match (kind, bits) {
+        _ if channels == 0 => return Err("a recording without a channel".into()),
+        (1, 8) => |b| (b[0] as f32 - 128.0) / 128.0,
+        (1, 16) => |b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
+        (1, 24) => |b| (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8388608.0,
+        (1, 32) => |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0,
+        (3, 32) => |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        (3, 64) => |b| f64::from_le_bytes(b.try_into().unwrap()) as f32,
+        _ => return Err(format!("samples of this kind (format {kind}, {bits} bits) are not supported: please send PCM")),
+    };
+    let wide = bits / 8;
+    let v: Vec<f32> = data.chunks_exact(wide * channels).map(|x| x.chunks_exact(wide).map(one).sum::<f32>() / channels as f32).collect();
+    if v.iter().any(|x| !x.is_finite()) { return Err("the recording is damaged".into()); }
+    Ok(v)
 }
 /// To 16,000 samples a second, through a filter of 64 zero crossings under a Kaiser window: what 16,000 cannot hold is taken out, nothing folds back.
 pub fn resample(x: &[f32], rate: usize) -> Vec<f32> {

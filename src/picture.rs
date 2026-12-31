@@ -154,23 +154,23 @@ pub struct Rgb { pub w: usize, pub h: usize, pub px: Vec<u8> }
 
 // ---------------------------------------------------------------- opening the file (Windows Imaging Component)
 #[cfg(windows)]
-mod opening {
+pub(crate) mod opening {
 use super::*;
-type Com = *mut *const usize; // an object starts with the address of its table of functions
-#[repr(C)] #[derive(Clone, Copy)] struct Guid(u32, u16, u16, [u8; 8]);
+pub(crate) type Com = *mut *const usize; // an object starts with the address of its table of functions
+#[repr(C)] #[derive(Clone, Copy)] pub(crate) struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 #[link(name = "ole32")]
 extern "system" {
-    fn CoInitializeEx(r: *mut c_void, kind: u32) -> i32;
+    pub(crate) fn CoInitializeEx(r: *mut c_void, kind: u32) -> i32;
     fn CoCreateInstance(class: *const Guid, outer: *mut c_void, ctx: u32, id: *const Guid, out: *mut Com) -> i32;
     fn PropVariantClear(v: *mut c_void) -> i32;
 }
 const FACTORY: Guid = Guid(0xcacaf262, 0x9370, 0x4615, [0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a]);
 const I_FACTORY: Guid = Guid(0xec5ec8a9, 0xc395, 0x4314, [0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70]);
 const BGRA: Guid = Guid(0x6fddc324, 0x4e03, 0x4bfe, [0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f]);
-struct Obj(Com);
+pub(crate) struct Obj(pub Com);
 impl Drop for Obj { fn drop(&mut self) { if !self.0.is_null() { call!(self.0, 2); } } }
 macro_rules! call { ($o:expr, $slot:expr $(, $a:expr => $t:ty)*) => { unsafe { let o: Com = $o; std::mem::transmute::<usize, unsafe extern "system" fn(Com $(, $t)*) -> i32>(*(*o).add($slot))(o $(, $a)*) } } }
-use call;
+pub(crate) use call;
 
 /// Any format Windows knows: PNG, JPEG, WebP, GIF (first frame), BMP, TIFF, and HEIC where its codec is installed.
 pub fn open(data: &[u8]) -> Result<Rgb, String> {

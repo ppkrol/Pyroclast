@@ -250,7 +250,7 @@ impl Tokenizer {
     pub fn toy(family: Family, words: &[&str]) -> Tokenizer {
         let (usual, len, c) = match family {
             Family::Muse => (muse::BEGIN, muse::IMG + 1, Control { eos: muse::END_OF_TURN, think: muse::PAD, think_end: muse::PAD, calls: muse::PAD }),
-            Family::Qwen => (qwen::END_OF_TEXT, qwen::THINK_END + 1, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL }),
+            Family::Qwen | Family::MiniCpm => (qwen::END_OF_TEXT, qwen::THINK_END + 1, Control { eos: qwen::END, think: qwen::THINK, think_end: qwen::THINK_END, calls: qwen::CALL }),
             _ => unimplemented!(),
         };
         let mut bytes: Vec<Vec<u8>> = words.iter().map(|w| w.as_bytes().to_vec()).collect();
