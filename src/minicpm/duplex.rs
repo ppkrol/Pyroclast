@@ -121,21 +121,28 @@ impl Dialogue {
         let words = r?;
         s.tokens = l.live_room().0;
         let t = Instant::now();
-        // stopped while it was speaking: nothing of this second is heard any more
-        if self.stop.swap(false, SeqCst) {
-            self.open = false;
-            (s.speaks, s.over) = (false, false);
-            s.words.clear();
-            self.broken.clear();
-            if let Some(v) = &mut talker { v.hush(); }
-        } else if s.speaks {
-            if let Some(v) = talker {
+        if s.speaks && !self.stop.load(SeqCst) {
+            if let Some(v) = &mut talker {
                 let before = if going { v.told.sounds } else { 0 };
                 s.sound = v.second(&words, s.over, self.manner.seed.wrapping_add(self.answers))?;
                 s.sounds = v.told.sounds - before;
             }
             self.broken.extend(s.words.iter().filter(|w| !tk.is_special(**w)).flat_map(|w| tk.bytes(*w)));
             s.text = whole_letters(&mut self.broken, s.over);
+        }
+        // stopped meanwhile, or before: nothing of this second is heard any more
+        if self.stop.swap(false, SeqCst) {
+            // the chat has to say that the answer is over, as it does when the model lets itself be interrupted: else it would go on with it at once
+            if (going || s.speaks) && !s.over {
+                let end = self.rest.iter().position(|t| *t == SPOKEN_SLOT_END).unwrap_or(0);
+                self.rest.splice(..end, if s.speaks { vec![TURN_END, CHUNK_END] } else { vec![TALK, TURN_END, CHUNK_END] });
+            }
+            self.open = false;
+            (s.speaks, s.over) = (false, false);
+            (s.words, s.sound, s.text) = Default::default();
+            self.broken.clear();
+            self.answers += 1;
+            if let Some(v) = &mut talker { v.hush(); }
         }
         if s.over { self.answers += 1; }
         s.ms.say = over(t);

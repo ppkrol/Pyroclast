@@ -130,6 +130,7 @@ def main():
          "answer_to_a_second_ms": {"p50": part(late, .5), "p95": part(late, .95), "max": max(late, default=0)}, "first_sound_ms": {"n": len(firsts), "p50": part(firsts, .5), "max": max(firsts, default=0)}, "speech_seconds": round(heard, 1), "gaps": gaps, "quiet_after_cancel_ms": silent, "ended": why}
     print(f"{r['seconds']} seconds heard, {heard:.0f} s spoken; each took {part(ms, .5):.0f} ms (p95 {part(ms, .95):.0f}, p99 {part(ms, .99):.0f}, max {max(ms, default=0):.0f}); {100 * r['within_1s']:.1f}% within a second")
     if not a.fast: print(f"the answer to a second is there {part(late, .5):.0f} ms after it (p95 {part(late, .95):.0f}, max {max(late, default=0):.0f}); first sound of {len(firsts)} answers: {part(firsts, .5):.0f} ms after the second that called for it (max {max(firsts, default=0):.0f}); {len(gaps)} gaps {gaps[:8]}")
+    if silent: print(f"{len(silent)} interruptions, confirmed after {part(silent, .5):.0f} ms (max {max(silent):.0f}); a player stops by itself at once")
     print("ended:", why)
     if a.json: json.dump(r | {"events": events}, open(a.json, "w"), indent=1)
     if a.out:

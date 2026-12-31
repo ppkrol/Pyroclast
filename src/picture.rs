@@ -503,6 +503,8 @@ impl Picture {
     }
     /// MiniCPM-o: a frame of a film. It is seen as a whole only, whatever its size, in about 64 tokens.
     pub fn frame(id: u64, img: &Rgb) -> Result<Picture, String> { Picture::canvas(id, img, canvas::Cut { grid: (0, 0), fine: (0, 0), ..canvas::cut(img.w, img.h) }) }
+    /// One that takes more tokens than any frame does, to know how much memory they need at most.
+    pub fn largest_frame() -> Result<Picture, String> { Picture::canvas(0, &Rgb { w: 8, h: 8, px: vec![0; 192] }, canvas::Cut { overview: (560, 560), grid: (0, 0), fine: (0, 0) }) }
     fn canvas(id: u64, img: &Rgb, c: canvas::Cut) -> Result<Picture, String> {
         let v = Canvas::new(&c)?;
         let whole = resize(img, c.overview.0, c.overview.1, false);

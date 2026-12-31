@@ -365,6 +365,27 @@ answer is still being written. 24,000 samples a second, 16 bits, one channel. Th
 a restart, or as ordinary `content`. Thoughts and tool calls are not read aloud, and `response_format` does not go together with speech. A `stop` text ends the transcript, but words of it may still be heard. It speaks English and Chinese; other languages, such as
 Polish, come out as babble.
 
+<a id="live-conversations"></a>
+**Live conversations** (MiniCPM-o 5.5, with `--voice on` and one slot): a WebSocket at `/v1/realtime`, over which it listens and speaks at the same time. You can interrupt it by speaking, and it may speak up by itself, for instance when something
+appears in a picture. To try it with a microphone: start the server, then `python tools/duplex_live.py`; it opens a page. The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
+
+| From the program | |
+| --- | --- |
+| `{"type": "session.init", "payload": {...}}` | First. `system_prompt`; `use_tts`: `false` for answers in writing only; `voice.ref_audio`: a recording of up to 30 s that the model hears as part of its instructions (it still speaks with its own voice); `config`: `temperature` 0.7, `top_k` 100, `top_p` 0.8, `text_repetition_penalty` 1.05, `speak_threshold` 0.3 (lower: it speaks up sooner), `seed`, `context_max_tokens` 16384 |
+| `{"type": "input.append", "input": {...}}` | Again and again, as fast as it is spoken. `audio`: base64 of 32-bit floats, 16,000 a second, one channel, in pieces of any length; `video_frames`: a list with one JPEG or PNG, at most one is used per second; `force_listen`: `true` keeps it quiet for a second; `input_id`: comes back with the answer |
+| `{"type": "response.cancel"}` | Interrupts it at once. Stop playing what you have, too |
+| `{"type": "session.close"}` | The end |
+
+| From the server | |
+| --- | --- |
+| `session.created` | It listens now |
+| `response.output.delta` with `kind` | For every second of sound: `listen`, or `text` and `audio` (base64 of 32-bit floats, 24,000 a second). `metrics` say how long the second took and how likely the model found it to speak (`p_speak`) |
+| `response.done` | After every second in which it spoke; `end_of_turn` is `true` when the answer is over. `reason` is `cancelled` after `response.cancel` |
+| `session.closed` | With a `reason`, such as `client_closed`, `idle` (30 s without sound), `too_fast` (more than 10 s of sound waiting) or `invalid_init` |
+
+Within an answer every second brings a second of sound. The first one is filled up with silence in front, so that the next arrives in time; keep about 0.2 s in hand when you play them. While a conversation is going on, chats get error 503. When its context is full, the
+oldest seconds are forgotten; the instructions stay. Tools do not work in live conversations yet. How fast it is: [measurements](bench-results/2026-12-31-minicpm-o-duplex/README.md).
+
 Answers carry OpenAI's `usage` and llama.cpp's `timings`.
 
 **Prompt progress.** With `"stream": true` and `"return_progress": true`, `/v1/chat/completions` says how far the prompt is, the way

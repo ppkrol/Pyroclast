@@ -8,7 +8,7 @@
 use crate::json::{q, J};
 use crate::minicpm::duplex::{prologue, Dialogue, Manner, Second, SYSTEM};
 use crate::minicpm::voice::talk::Talker;
-use crate::picture::{base64, open, to_base64, Picture, Rgb};
+use crate::picture::{base64, open, to_base64, Picture};
 use crate::run::Engine;
 use crate::socket::{self, Message, Reader};
 use crate::tok::Tokenizer;
@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 const LONGEST: usize = 16 << 20;
 /// A client that says nothing for so long has gone.
 const IDLE: Duration = Duration::from_secs(30);
+/// So long a client may take to say what it wants.
+const FIRST: Duration = Duration::from_secs(10);
 /// So long a client has to take leave.
 const LAST: Duration = Duration::from_millis(500);
 const CLOSED: &str = "{\"type\":\"session.closed\"";
@@ -35,7 +37,7 @@ const CONTEXT: usize = 16384;
 /// What a client asks for at the beginning.
 pub struct Init { manner: Manner, system: String, sample: Option<Vec<f32>>, aloud: bool, context: usize }
 /// What it sends then, and how to reach it.
-pub enum Input { Sound(Vec<f32>, String), Frame(Picture), Quiet }
+pub enum Input { Sound(Vec<f32>, String), Frame(Picture), Quiet, Cancel }
 pub struct Call { init: Init, input: Receiver<Input>, out: Sender<String>, stop: Arc<AtomicBool>, id: String }
 
 fn floats(s: &str) -> Result<Vec<f32>, String> {
@@ -73,8 +75,9 @@ fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EP
 fn event(kind: &str, id: &str, more: &str) -> String { format!("{{\"type\":{},\"session_id\":{},{more}\"server_send_ts\":{:.4}}}", q(kind), q(id), now()) }
 fn closed(id: &str, why: &str, what: &str) -> String { event("session.closed", id, &format!("\"reason\":{},{}", q(why), if what.is_empty() { String::new() } else { format!("\"diagnostic\":{{\"message\":{}}},", q(what)) })) }
 
-/// Speaks with one client from the handshake to the end. `start` hands the conversation to the engine; false: it cannot.
-pub fn serve(s: &TcpStream, r: impl Read, key: &str, more: &str, id: String, start: impl FnOnce(Call) -> bool) -> std::io::Result<()> {
+/// Speaks with one client from the handshake to the end. `start` hands the conversation to the engine; false: it cannot. `may`: whether this client may still
+/// use the server; the user can take that back at any time.
+pub fn serve(s: &TcpStream, r: impl Read, key: &str, more: &str, id: String, may: impl Fn() -> bool, start: impl FnOnce(Call) -> bool) -> std::io::Result<()> {
     let mut w = s.try_clone()?;
     std::io::Write::write_all(&mut w, format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{more}\r\n", socket::accept(key)).as_bytes())?;
     let mut r = Reader::new(r, LONGEST);
@@ -86,7 +89,8 @@ pub fn serve(s: &TcpStream, r: impl Read, key: &str, more: &str, id: String, sta
         let (t, _) = (Instant::now(), s.set_read_timeout(Some(LAST)));
         while t.elapsed() < LAST && matches!(r.next(), Ok(Ok(_))) {}
     };
-    // the first message
+    // the first message. Until it comes, nobody else can use the engine: that is no time to wait long
+    s.set_read_timeout(Some(FIRST))?;
     let first = loop {
         match r.next()? {
             Ok(Message::Text(t)) => break J::parse(&t).and_then(|j| init(&j)),
@@ -98,6 +102,7 @@ pub fn serve(s: &TcpStream, r: impl Read, key: &str, more: &str, id: String, sta
         }
     };
     let init = match first { Ok(i) => i, Err(e) => { end(&mut w, &mut r, Some(closed(&id, "invalid_init", &e)), socket::DONE); return Ok(()); } };
+    s.set_read_timeout(Some(IDLE * 2))?;
     let (out, letters) = channel::<String>();
     let (to, input) = channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -121,10 +126,10 @@ pub fn serve(s: &TcpStream, r: impl Read, key: &str, more: &str, id: String, sta
         let mut out = Some(out);
         let why = loop {
             let m = match r.next() { Ok(Ok(m)) => m, Ok(Err(f)) => break Some(("bad_message", format!("WebSocket error {}", f.0))), Err(_) => break None };
+            if !may() { break Some(("forbidden", "LAN access is off".into())); }
             let t = match m { Message::Text(t) => t, Message::Ping(b) => { pings.lock().unwrap().push(b); let _ = out.as_ref().unwrap().send(String::new()); continue; } Message::Pong => continue, Message::Close(_) => break None, Message::Binary(_) => break Some(("bad_message", "messages are JSON".into())) };
             match hear(&t, &stop) {
                 Ok(Heard::Input(v)) => if v.into_iter().any(|i| to.send(i).is_err()) { break None; }, // the engine has ended it
-                Ok(Heard::Cancel) => { let _ = out.as_ref().unwrap().send(event("response.done", &id, "\"reason\":\"cancelled\",\"text\":\"\",\"audio\":null,\"end_of_turn\":true,")); }
                 Ok(Heard::Close) => break None,
                 Err(e) => break Some(("bad_message", e)),
             }
@@ -136,7 +141,7 @@ pub fn serve(s: &TcpStream, r: impl Read, key: &str, more: &str, id: String, sta
     });
     Ok(())
 }
-enum Heard { Input(Vec<Input>), Cancel, Close }
+enum Heard { Input(Vec<Input>), Close }
 fn hear(t: &str, stop: &AtomicBool) -> Result<Heard, String> {
     let j = J::parse(t)?;
     match j.get("type").and_then(J::str) {
@@ -155,14 +160,12 @@ fn hear(t: &str, stop: &AtomicBool) -> Result<Heard, String> {
             if v.is_empty() { return Err("input.append without sound".into()); }
             Ok(Heard::Input(v))
         }
-        Some("response.cancel") => { stop.store(true, SeqCst); Ok(Heard::Cancel) }
+        Some("response.cancel") => { stop.store(true, SeqCst); Ok(Heard::Input(vec![Input::Cancel])) }
         Some("session.close") => Ok(Heard::Close),
         x => Err(format!("unknown message type '{}'", x.unwrap_or(""))),
     }
 }
 
-/// A frame as large as any that is let through: what the eyes need for it is held for the whole conversation.
-fn widest() -> Result<Picture, String> { Picture::frame(0, &Rgb { w: 448, h: 448, px: vec![0; 448 * 448 * 3] }) }
 /// The engine's side of it, on the engine's own thread. Returns seconds heard and why it ended.
 pub fn converse(e: &mut dyn Engine, mut v: Option<&mut Talker>, eyes: Option<&Path>, sees: bool, tk: &Tokenizer, c: Call) -> (usize, String) {
     let Call { init, input, out, stop, id } = c;
@@ -185,11 +188,12 @@ fn live(e: &mut dyn Engine, v: &mut Option<&mut Talker>, eyes: Option<&Path>, se
     let sample = init.sample.map(|s| Picture::sound(hash(&s), &s)).transpose().map_err(|x| ("invalid_init", x))?.map(Arc::new);
     let mut d = Dialogue::new(init.manner);
     d.stop = stop.clone();
-    let frame = if sees { Some(widest().map_err(failed)?) } else { None };
+    // the memory for a frame is held for the whole conversation
+    let frame = if sees { Some(Picture::largest_frame().map_err(failed)?) } else { None };
     d.begin(e, eyes, prologue(tk, &init.system, sample.as_deref()), sample, init.context, frame.as_ref()).map_err(failed)?;
     let _ = out.send(event("session.created", id, &format!("\"mode\":\"full_duplex\",\"input_sample_rate\":16000,\"output_sample_rate\":24000,\"vision\":{sees},\"speech\":{},\"metrics\":{{\"prefill_ms\":{:.1}}},", v.is_some(), t.elapsed().as_secs_f64() * 1000.0)));
     let (mut picture, mut name, mut answers, mut last) = (None, String::new(), 0usize, false);
-    let most = frame.as_ref().map_or(0, |f| f.tokens() * 5 / 4);
+    let most = frame.as_ref().map_or(0, |f| f.tokens());
     loop {
         let mut next = match input.recv_timeout(IDLE) { Ok(i) => Some(i), Err(RecvTimeoutError::Disconnected) => return Ok(()), Err(_) => return Err(("idle", format!("nothing was heard for {} seconds", IDLE.as_secs()))) };
         loop {
@@ -197,6 +201,8 @@ fn live(e: &mut dyn Engine, v: &mut Option<&mut Talker>, eyes: Option<&Path>, se
                 match i {
                     Input::Sound(s, i) => { d.hear(&s); name = i; }
                     Input::Quiet => stop.store(true, SeqCst),
+                    // `stop` was set at once; said here, it comes behind the last of what was said before
+                    Input::Cancel => { last = false; let _ = out.send(event("response.done", id, "\"reason\":\"cancelled\",\"text\":\"\",\"audio\":null,\"end_of_turn\":true,")); }
                     Input::Frame(_) if !sees => return Err(("no_vision", "there is no picture reader: start the server with the model's vision file".into())),
                     Input::Frame(p) if p.tokens() > most => return Err(("bad_message", "this frame has an unusual shape: send one that is at most four times as wide as high".into())),
                     Input::Frame(p) => picture = Some(p),
@@ -244,13 +250,13 @@ mod tests {
     }
     #[test] fn inputs() {
         let stop = AtomicBool::new(false);
-        let n = |s: &str| match hear(s, &stop) { Ok(Heard::Input(v)) => Ok(v.iter().map(|i| match i { Input::Sound(s, id) => format!("{} {id}", s.len()), Input::Frame(_) => "frame".into(), Input::Quiet => "quiet".into() }).collect::<Vec<_>>().join(", ")), Ok(_) => Ok("other".into()), Err(e) => Err(e) };
+        let n = |s: &str| match hear(s, &stop) { Ok(Heard::Input(v)) => Ok(v.iter().map(|i| match i { Input::Sound(s, id) => format!("{} {id}", s.len()), Input::Frame(_) => "frame".into(), Input::Quiet => "quiet".into(), Input::Cancel => "cancel".into() }).collect::<Vec<_>>().join(", ")), Ok(_) => Ok("other".into()), Err(e) => Err(e) };
         let a = sound(&[0.0; 3]);
         assert_eq!(n(&format!(r#"{{"type":"input.append","input":{{"audio":"{a}","input_id":"x1"}}}}"#)), Ok("3 x1".into()));
         assert_eq!(n(&format!(r#"{{"type":"input.append","input":{{"audio":{{"data":"data:audio/pcm;base64,{a}"}},"force_listen":true}}}}"#)), Ok("quiet, 3 ".into()));
         assert_eq!(n(&format!(r#"{{"type":"input.append","input":{{"audio_base64":"{a}"}}}}"#)), Ok("3 ".into()));
         assert!(!stop.load(SeqCst));
-        assert_eq!(n(r#"{"type":"response.cancel"}"#), Ok("other".into()));
+        assert_eq!(n(r#"{"type":"response.cancel"}"#), Ok("cancel".into()));
         assert!(stop.load(SeqCst));
         for s in [r#"{"type":"input.append","input":{}}"#, r#"{"type":"input.append"}"#, r#"{"type":"what"}"#, "{", r#"{"type":"input.append","input":{"audio":"AAA="}}"#, r#"{"type":"input.append","input":{"audio":"AADAfw=="}}"#, r#"{"type":"input.append","input":{"video_frames":["AAAA"]}}"#, &format!(r#"{{"type":"input.append","input":{{"audio":"{a}","sample_rate":48000}}}}"#)] { assert!(n(s).is_err(), "{s}"); }
     }

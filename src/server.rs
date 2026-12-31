@@ -735,7 +735,7 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
                 let ctx = sh.ready.get().map_or(0, |x| x.1);
                 reply(&mut s, Some(&rq), 200, &format!("{{\"model_path\":\"{}\",\"total_slots\":{},\"default_generation_settings\":{{\"n_ctx\":{ctx}}},\"modalities\":{{\"vision\":{},\"audio\":{},\"speech\":{}}}}}", model(sh).0, sh.slots.load(SeqCst), sh.sees.load(SeqCst), sh.hears.load(SeqCst), sh.speaks.load(SeqCst)))?
             }
-            ("GET", "/realtime") => return realtime(&mut s, r, &rq, sh, jobs),
+            ("GET", "/realtime") => return realtime(&mut s, r, &rq, sh, jobs, local),
             ("POST", "/chat/completions" | "/responses") if sh.live.load(SeqCst) => reply(&mut s, Some(&rq), 503, &fail("server_error", "a live conversation is going on: this model does nothing else meanwhile"))?,
             ("POST", "/chat/completions") => match chat(&mut s, &rq, sh, jobs, false)? { true => {} false => return Ok(()) },
             ("POST", "/responses") => match chat(&mut s, &rq, sh, jobs, true)? { true => {} false => return Ok(()) },
@@ -748,7 +748,7 @@ fn serve(mut s: TcpStream, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Res
 }
 
 /// GET /v1/realtime: a live conversation over a WebSocket (realtime.rs). Whoever may not use the server was sent away before.
-fn realtime(s: &mut TcpStream, r: BufReader<TcpStream>, rq: &Request, sh: &Arc<Shared>, jobs: &Sender<Job>) -> std::io::Result<()> {
+fn realtime(s: &mut TcpStream, r: BufReader<TcpStream>, rq: &Request, sh: &Arc<Shared>, jobs: &Sender<Job>, local: bool) -> std::io::Result<()> {
     let no = |s: &mut TcpStream, code: u16, why: &str| reply(s, None, code, &fail(if code == 503 { "server_error" } else { "invalid_request_error" }, why));
     let Some(key) = &rq.upgrade else { return no(s, 400, "/v1/realtime is a WebSocket") };
     let Some((tk, _)) = sh.ready.get() else { return no(s, 503, "the model is still loading") };
@@ -763,7 +763,7 @@ fn realtime(s: &mut TcpStream, r: BufReader<TcpStream>, rq: &Request, sh: &Arc<S
     let _active = Count::new(&sh.active);
     let id = format!("live-{:x}-{}", now() as u64, sh.serial.fetch_add(1, SeqCst));
     let started = std::cell::Cell::new(false);
-    let res = crate::realtime::serve(s, r, key, &cors(Some(rq)), id, |c| {
+    let res = crate::realtime::serve(s, r, key, &cors(Some(rq)), id, || local || sh.open.load(SeqCst), |c| {
         let (to, _) = channel();
         let job = Job { seen: String::new(), begun: vec![], schemas: vec![], ids: vec![], base: 0, start: prompt::Start::Text, stops: vec![], one_call: false, tools: vec![], max: 0, sp: Sampling { temp: 0.0, top_p: 1.0, min_p: 0.0, top_k: 1, seed: 0, penalty: Default::default() }, rules: None, pictures: vec![], to, cancel: Arc::default(), return_progress: false, aloud: false, call: Some(c) };
         started.set(jobs.send(job).is_ok());
