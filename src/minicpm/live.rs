@@ -15,13 +15,14 @@ impl Engine {
 }
 impl crate::run::Live for Engine {
     fn live_begin(&mut self, eyes: Option<&std::path::Path>, positions: usize, frame: Option<&Picture>) -> Result<(), String> {
-        let positions = positions.next_multiple_of(KV_POS);
+        let blocks = positions.div_ceil(KV_POS);
         let work = Ears::room_live().max(frame.map_or(0, |p| Eyes::room(p)));
         let bytes = (Line::ROOM + work).next_multiple_of(2 << 20);
-        if positions / KV_POS * self.kvb + bytes + self.sizes.at(self.fewest()) > self.arena_len { return Err("there is not enough VRAM for a live conversation".into()); }
+        if blocks * self.kvb + bytes + self.sizes.at(self.fewest()) > self.arena_len { return Err("there is not enough VRAM for a live conversation".into()); }
         if self.eyes.is_none() { self.eyes = Some(Eyes::load(eyes.ok_or("there are no ears")?, self.opt.eyes_memory)?); }
+        self.eyes.as_mut().unwrap().wake(frame.is_some())?;
         self.wait_service();
-        self.lasting = (positions / KV_POS, bytes);
+        self.lasting = (blocks, bytes);
         let len = self.tokens.len();
         self.fit_kv(len + 1);
         let [embeds, places, scores] = *PAPER.lock().unwrap().get_or_insert_with(|| [hip::host_alloc(PAPERS * VT * H * 4, false) as usize, hip::host_alloc(PAPERS * VT * 8, true) as usize, hip::host_alloc(VOCAB * 4, false) as usize]);
@@ -118,6 +119,9 @@ impl crate::run::Live for Engine {
         let len = self.tokens.len();
         assert!(n % 4 == 0 && n > 0 && from + n <= len && self.near.hearing.as_ref().is_some_and(|h| from >= h.base));
         self.main.sync();
+        // with PYROCLAST_SUMS every number is compared before and after
+        let check = std::env::var_os("PYROCLAST_SUMS").is_some();
+        let before = if check { self.live_context() } else { vec![] };
         // 1024 bytes of keys and as many of values for a position, the latter four positions together
         let at = |layer: usize, half: usize, p: usize| self.kv_end - ((p / KV_POS + 1) * self.kvb) as Ptr + (layer * self.kv_layer + (half * KV_POS + p % KV_POS) * 1024) as Ptr;
         let whole = from.next_multiple_of(4);
@@ -142,5 +146,26 @@ impl crate::run::Live for Engine {
         }
         self.main.sync();
         self.tokens.drain(from..from + n);
+        if check {
+            let after = self.live_context();
+            let bad = after.iter().enumerate().filter(|(p, x)| **x != before[if *p < from { *p } else { p + n }]).count();
+            assert!(bad == 0 && after.len() == len - n, "{bad} of {} positions changed when {n} were forgotten", after.len());
+            eprintln!("  {n} tokens from {from} on were forgotten: the {} others have the same keys and values", after.len());
+        }
+    }
+}
+impl Engine {
+    /// The keys and values of every position, of all layers, as they lie in the context: for a check.
+    fn live_context(&self) -> Vec<Vec<u8>> {
+        let len = self.tokens.len();
+        let blocks: Vec<Vec<u8>> = (0..len.div_ceil(KV_POS)).map(|b| grab(self.main, self.kv_end - ((b + 1) * self.kvb) as Ptr, self.kvb)).collect();
+        (0..len).map(|p| {
+            let (b, i) = (&blocks[p / KV_POS], p % KV_POS);
+            (0..ATTN).flat_map(|l| {
+                let layer = &b[l * self.kv_layer..];
+                let four = &layer[(KV_POS + i / 4 * 4) * 1024..][..4096];
+                layer[i * 1024..][..1024].iter().copied().chain(four.chunks_exact(8).flat_map(move |x| [x[i % 4 * 2], x[i % 4 * 2 + 1]]))
+            }).collect()
+        }).collect()
     }
 }

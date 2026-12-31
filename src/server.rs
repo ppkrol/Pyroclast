@@ -754,7 +754,12 @@ fn realtime(s: &mut TcpStream, r: BufReader<TcpStream>, rq: &Request, sh: &Arc<S
     let Some((tk, _)) = sh.ready.get() else { return no(s, 503, "the model is still loading") };
     if tk.family != Family::MiniCpm || !sh.hears.load(SeqCst) || sh.slots.load(SeqCst) > 1 { return no(s, 400, "live conversations need MiniCPM-o with its ears, and --slots 1") }
     // without a voice it can still answer in writing, if that is what the client wants: `use_tts` says so later
-    if sh.live.swap(true, SeqCst) { return no(s, 503, "another live conversation is going on"); }
+    // whoever has just left may come back at once: the engine needs a moment to put the last conversation away
+    let since = Instant::now();
+    while sh.live.swap(true, SeqCst) {
+        if since.elapsed() > Duration::from_secs(2) { return no(s, 503, "another live conversation is going on"); }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _active = Count::new(&sh.active);
     let id = format!("live-{:x}-{}", now() as u64, sh.serial.fetch_add(1, SeqCst));
     let started = std::cell::Cell::new(false);

@@ -247,6 +247,11 @@ impl Eyes {
         if self.ears.is_none() { self.ears = Some(Ears::load(ears::FILE.get().ok_or("there are no ears")?, self.memory)?); }
         Ok(self.ears.as_mut().unwrap())
     }
+    /// Loads what a live conversation needs, so that its first second does not wait for that.
+    pub fn wake(&mut self, sight: bool) -> Result<(), String> {
+        if sight && self.sight.is_none() { self.sight = Some(Sight::load(&self.file, self.memory)?); }
+        self.ears().map(|_| ())
+    }
     /// One more second of a live recording.
     pub fn hear(&mut self, line: &mut ears::Line, part: &[f32], at: Ptr, main: Stream, copy: Stream, ferry: &Ferry) -> Result<Vec<f32>, String> { self.ears()?.hear(line, part, at, main, copy, ferry) }
 }

@@ -49,8 +49,9 @@ class Ws:
             if h[0] & 15 == 10: self.pong = b
             if h[0] & 15 == 1: return json.loads(b)
     def close(self):
-        try: self.s.close()
-        except OSError: pass
+        for x in (self.f, self.s):
+            try: x.close()
+            except OSError: pass
 
 def floats(pcm16): return struct.pack(f"<{len(pcm16) // 2}f", *(x / 32768 for x in struct.unpack(f"<{len(pcm16) // 2}h", pcm16)))
 def part(v, p): v = sorted(v); return v[min(len(v) - 1, int(len(v) * p))] if v else float("nan")

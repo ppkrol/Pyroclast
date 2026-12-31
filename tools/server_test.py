@@ -164,6 +164,68 @@ def speech_test():
     check("a client leaves in the middle of speech, and nothing of it is in the next answer", t0 < 3 and alike(t, v["transcript"]) > 0.85, f"free after {t0:.1f} s, then {alike(t, v['transcript']):.0%} alike: {t[:60]}")
     bad4 = [{"audio": {"format": "mp3"}}, {"stream": True}, {"modalities": ["video"]}, {"response_format": {"type": "json_object"}}, {"messages": [tale, {"role": "assistant", "audio": {"id": "audio_x"}}, tale]}]
     check("other formats, spoken JSON and unknown answers get error 400", [post({"messages": [tale], **aloud, **b})[0] for b in bad4] == [400] * 5)
+def live_test():
+    """Live conversations over /v1/realtime (--voice on, also with --only-live). Questions are asked in the model's own voice."""
+    from duplex_bench import Ws
+    url = "ws://127.0.0.1:8083/v1/realtime"
+    f32 = lambda v: base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode()
+    def asked(t):
+        c, r = post({"messages": [u(f"Say exactly this, and nothing else: {t}")], "modalities": ["text", "audio"], "audio": {"voice": "alloy", "format": "pcm16"}, "temperature": 0, "reasoning_effort": "none"})
+        b = base64.b64decode(r["choices"][0]["message"]["audio"]["data"]); v = [x / 32768 for x in struct.unpack(f"<{len(b) // 2}h", b)]
+        return [v[min(len(v) - 1, i * 3 // 2)] for i in range(len(v) * 2 // 3)] # 24,000 samples a second to 16,000
+    def begin(**p):
+        w = Ws(url); w.send({"type": "session.init", "payload": {"mode": "full_duplex", **p, "config": {"seed": 5, **p.get("config", {})}}}); e = w.recv(); return w, e
+    def talk(w, v, until=None, piece=16000):
+        """Sends second after second, each as soon as the one before is answered. Returns the events."""
+        got, n = [], 0
+        for i in range(0, len(v), piece):
+            w.send({"type": "input.append", "input": {"audio": f32(v[i:i + piece]), "input_id": f"in{i}"}}); n += len(v[i:i + piece])
+            while n >= 16000:
+                e = w.recv(); got.append(e)
+                if e is None or e["type"] == "session.closed": return got
+                if e.get("kind") == "listen" or e["type"] == "response.done": n -= 16000
+            if until and until(got): break
+        return got
+    text = lambda got: "".join(e["text"] for e in got if e and e.get("kind") == "text")
+    still = lambda s: [0.0] * int(16000 * s)
+    capital, story = asked("What is the capital of France?"), asked("Please tell me a very long story about a lighthouse keeper.")
+    try: urllib.request.urlopen(B + "/v1/realtime", timeout=10); c = 200
+    except urllib.error.HTTPError as e: c = e.code
+    check("live: only over a WebSocket, and not for a strange web page", c == 400 and Ws(url, origin="https://evil.example").status == 403 and Ws(url.replace("8083", "8082"), origin="http://localhost:9").status == 101)
+    time.sleep(0.5) # the last one has just left
+    bad4 = [{"payload": {"mode": "turn_based"}}, {"payload": {"fc_duplex": True}}, {"payload": {"config": {"top_p": 7}}}, {"type": "input.append"}]; r = []
+    for b in bad4: w = Ws(url); w.send({"type": "session.init", **b}); e = w.recv(); r.append(e and e.get("reason")); w.close()
+    check("live: a wrong beginning is refused with a reason", r == ["invalid_init"] * 4, str(r))
+    w, e = begin(); w.frame(9, b"hello?")
+    got = talk(w, still(1) + capital + still(20), piece=5920); t = text(got); done = [e for e in got if e["type"] == "response.done"]
+    check("live: hears a question and answers it", e["type"] == "session.created" and e["speech"] and "paris" in t.lower() and any(e.get("kind") == "listen" for e in got[:2]) and done and done[-1]["end_of_turn"] and got[-1].get("kind") == "listen" and got[0]["input_id"], t[:70])
+    check("live: a ping comes back", getattr(w, "pong", None) == b"hello?")
+    pcm = b"".join(base64.b64decode(e["audio"]) for e in got if e.get("kind") == "audio"); n = [len(e["audio"]) * 3 // 4 // 4 for e in got if e.get("kind") == "audio"]
+    c, r = post({"messages": [u("Hi")], "max_tokens": 3}); w2 = Ws(url)
+    check("live: nothing else gets in between", c == 503 and w2.status == 503 and "live" in r["error"]["message"], r["error"]["message"] if c != 200 else "answered")
+    w.send({"type": "session.close"}); e = w.recv(); t0 = time.time()
+    while post({"messages": [u("Hi")], "max_tokens": 3})[0] != 200 and time.time() - t0 < 20: time.sleep(0.1)
+    check("live: says goodbye, and then chats go on", e and e["reason"] == "client_closed" and time.time() - t0 < 5, f"{e and e['reason']}, after {time.time() - t0:.1f} s")
+    v = struct.unpack(f"<{len(pcm) // 4}f", pcm); wav = struct.pack(f"<{len(v)}h", *(int(x * 32767) for x in v)); wav = b"RIFF" + struct.pack("<I", 36 + len(wav)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16) + b"data" + struct.pack("<I", len(wav)) + wav
+    h = stream({"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": base64.b64encode(wav).decode(), "format": "wav"}}, {"type": "text", "text": "Transcribe this recording word for word."}]}], "temperature": 0, "reasoning_effort": "none"})["text"]
+    check("live: its voice can be understood, a second for a second", "paris" in h.lower() and all(abs(x - 24000) < 3 for x in n[:-1]), f"{n}: {h[:60]}")
+    w, e = begin(); got = talk(w, still(0.5) + story + still(40), until=lambda g: len([e for e in g if e.get("kind") == "audio"]) >= 4)
+    w.send({"type": "response.cancel"}); t0 = time.time(); e = w.recv(); t0 = time.time() - t0; after = talk(w, still(1)); again = talk(w, capital + still(8))
+    check("live: is quiet when interrupted, and listens again", len(text(got)) > 20 and e.get("reason") == "cancelled" and t0 < 0.3 and after[-1].get("kind") == "listen" and "paris" in text(again).lower(), f"{t0 * 1000:.0f} ms: {text(got)[-40:]!r}, then {text(again)[:50]!r}")
+    w.close(); t0 = time.time()
+    while post({"messages": [u("Hi")], "max_tokens": 3})[0] != 200 and time.time() - t0 < 20: time.sleep(0.1)
+    t0 = time.time() - t0; w, e = begin(use_tts=False); got = talk(w, still(4)); w.close()
+    check("live: a client vanishes, the next one begins afresh", t0 < 5 and "lighthouse" not in text(got).lower() and not e["speech"], f"free after {t0:.1f} s; {text(got)[:40]!r}")
+    time.sleep(0.5); w, _ = begin(); w.send({"type": "input.append", "input": {"audio": f32(still(14))}}); e = None
+    while (x := w.recv()): e = x
+    time.sleep(0.7); w, _ = begin(); w.send({"type": "input.append", "input": {"audio": "AADAfw=="}}); e2 = w.recv()
+    time.sleep(0.7); w, _ = begin(); w.s.sendall(bytes([0x81, 2]) + b"{}"); e3 = w.recv()
+    check("live: too much sound at once, damaged sound and damaged frames end it with a reason", [x and x.get("reason") for x in (e, e2, e3)] == ["too_fast", "bad_message", "bad_message"], str([x and x.get("reason") for x in (e, e2, e3)]))
+    time.sleep(0.7); w, _ = begin(use_tts=False, config={"context_max_tokens": 1024}); got = talk(w, capital + still(75) + capital + still(6)); w.send({"type": "session.close"}); w.recv()
+    n = sum(e["metrics"]["forgotten_tokens"] for e in got if e.get("kind") == "listen" or e["type"] == "response.done")
+    check("live: a conversation longer than its context goes on", n > 0 and "paris" in text(got[-40:]).lower() and max(e["metrics"]["kv_cache_length"] for e in got) <= 1024, f"{n} tokens forgotten, {text(got)[-40:]!r}")
+if "--only-live" in sys.argv:
+    live_test(); print("ALL CHECKS PASSED" if not bad else f"{bad} CHECKS FAILED"); sys.exit(bad > 0)
 if "--only-speech" in sys.argv:
     speech_test(); print("ALL CHECKS PASSED" if not bad else f"{bad} CHECKS FAILED"); sys.exit(bad > 0)
 if "--only-slots" in sys.argv:
@@ -376,7 +438,7 @@ elif h.get("audio"): print("        (recordings are not checked: give two with -
 if h.get("audio"):
     check("damaged recordings, other formats and links get error 400", [post({"messages": [say(x, "?")]})[0] for x in (wav(b"RIFF1234"), wav(b"ID3", "mp3"), wav(b"#EXTM3U\nhttp://127.0.0.1:8083/a.mp3", "mp3"), {"type": "audio_url", "audio_url": {"url": "https://example.com/a.wav"}}, {"type": "input_audio"})] == [400] * 5)
 
-if h.get("speech") and h.get("audio"): speech_test()
+if h.get("speech") and h.get("audio"): speech_test(); live_test()
 elif arch == "minicpm" and not h.get("speech"): check("without a voice a spoken answer gets error 400", post({"messages": [u("Hi")], "modalities": ["text", "audio"]})[0] == 400)
 
 # a client that leaves: while writing, and while a long prompt is read
