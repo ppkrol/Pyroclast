@@ -466,7 +466,7 @@ function drawSaid(m, now) {
     }
     const trace = el("details", "trace", el("summary", "", el("span", "trace-title"), el("span", "trace-chevron")), el("div", "thoughts"));
     trace.firstChild.addEventListener("click", () => { m.traceTouched = true; });
-    m.box = el("div", "said", trace, el("div", "looked"), el("div", "text"), el("p", "bad"), el("p", "embers", el("span", "trace-title"), el("span", "far")), el("div", "foot", el("span", "numbers"), m.sound ? signed("hear", "Hear it again", () => hearAgain(m)) : null, copy, signed("again", "Try again", () => retry(m))));
+    m.box = el("div", "said", trace, el("div", "looked"), el("div", "text"), el("p", "bad"), el("p", "embers", el("span", "trace-title"), el("span", "far")), el("div", "foot", el("span", "numbers"), signed("hear", "Hear it again", () => hearAgain(m)), copy, signed("again", "Try again", () => retry(m))));
     $("talk").append(m.box);
   }
   const [thoughts, looked, text, error, embers, foot] = m.box.children, all = [...(m.steps || []).map(s => s.thoughts), m.reasoning_content].filter(x => x && x.trim()).join("\n\n"), numbers = foot.firstChild, begun = m.done ? m.content : m.shown > 0;
@@ -496,6 +496,7 @@ function drawSaid(m, now) {
   show(embers.lastChild, !!reads); if (reads) drawFar(embers.lastChild, reads);
   m.box.classList.toggle("growing", !m.done);
   put(numbers, m.done ? m.numbers : begun && state && state.slots < 2 && state.speed > 0 ? `${speed(state.speed)} tokens/s` : "");
+  show(foot.children[1], !!m.done && !!m.sound);
   show(foot, m.done || !!numbers.textContent);
 }
 /// The text of an answer. What has not changed stays, so that it can be marked while more is written, and is not made again.

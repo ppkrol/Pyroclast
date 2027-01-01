@@ -16,7 +16,7 @@ On this page you get models, start and stop them, change their settings, chat, a
 | | |
 | --- | --- |
 | **Status** | reading and writing speed, how far a long prompt is, graphs of the last minute, every agent, what limits the speed right now, how busy the PC is and what fills the graphics memory. If a model does not start, it says why |
-| **Chat** | a chat with a model, which can [look things up on the internet](#looking-things-up-on-the-internet) if you let it. If none runs, the first message starts the one that is chosen below it |
+| **Chat** | a chat with a model, which can [look things up on the internet](#looking-things-up-on-the-internet) if you let it, and [live conversations](#talk-with-minicpm-o) with MiniCPM-o. If none runs, the first message starts the one that is chosen below it |
 | **Models** | the GGUF files in the folder `models` and in one more that you can name. Each says whether Pyroclast can run it, and if not, why. They can be [deleted](#delete-a-model) here too |
 | **Get models** | a search on Hugging Face for the models and their finetunes, and a list of those that were tested. It says whether a file can run and fits your PC |
 | **Settings** | how a model starts: longest chat, graphics memory left for other programs, agents at once and 16 more (fewer for Muse Glimmer), each one explained. [More](#settings) |
@@ -47,6 +47,21 @@ Above the answer you see each search and each page, with links to what was found
   You see each address it opens. For chats with passwords or private files, leave web search off.
 - **Limits:** pages that show their text only with scripts, that want a login, or that keep programs out cannot be read, and neither can PDF files. Pages can be wrong, and so can the model about them.
 - **Other programs** that use Pyroclast's API do not get this: they bring tools of their own.
+
+#### Talk with MiniCPM-o
+
+With [MiniCPM-o 5.5](MODELS.md#minicpm-o-55) there is a button **Live** below the message. It listens and speaks at the same time, in English or Chinese: interrupt it by speaking, or with the space bar. It may speak up by itself, for instance when a timer is over.
+
+- **The first time** it says that the model needs its voice (1.5 GiB of graphics memory), and one click starts it again with it. The browser asks whether the page may use the microphone.
+- **Camera or screen:** choose one before you start, or switch them on and off while you talk. The model gets one picture a second, at most 640 pixels wide or high: enough to see what is there, not enough for small print.
+- **Clock, timers and notes:** with this box ticked it can look at the clock, set and stop timers and write notes into the conversation. With **Web search** switched on (behind the plus sign) it can look things up, too; then [what leaves your PC](#looking-things-up-on-the-internet) is the same as in the chat.
+- **What you see** is what the model says, about when it says it, and what it does. What you say is not written down: the model hears it, but makes no text of it. The conversation is kept among your chats without any sound. Questions that you type below it later do not know what was said.
+- **While you talk** the model answers nobody else, neither this page nor other programs.
+- **Headphones** help if it hears itself and stops. The browser takes most of the echo out of what the microphone hears.
+
+In the chat with this model there is more behind the plus sign: **Record your voice** for a message, and **Speak the answers**. Recordings can be attached as files, too (WAV, MP3, M4A, FLAC, WebM; Ogg if ffmpeg is installed). Instead of the effort you choose whether it thinks.
+
+**Another device** cannot do this. The page opens on this PC only, and browsers give the microphone to pages on the same PC or with https, not to others. A program of your own can use the [API](#live-conversations) from another device.
 
 ### Delete a model
 
@@ -89,7 +104,7 @@ The settings are kept in `settings.json` beside `pyroclast.ps1` and `pyroclast.s
 On Linux a script starts a model in the background and opens the page:
 
 ```sh
-./pyroclast.sh start qwen4-4bit     # the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4, muse-3bit, gemma-26b-qat, gemma-31b
+./pyroclast.sh start qwen4-4bit     # the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4, muse-3bit, gemma-26b-qat, gemma-31b, minicpm
 ./pyroclast.sh start --model /models/x.gguf --port 8080 --kv int8   # any model name or file, and any option of the engine
 ./pyroclast.sh stop                 # also: status, restart (with the model and options of the last start)
 ```
@@ -367,7 +382,7 @@ Polish, come out as babble.
 
 <a id="live-conversations"></a>
 **Live conversations** (MiniCPM-o 5.5, with `--voice on` and one slot): a WebSocket at `/v1/realtime`, over which it listens and speaks at the same time. You can interrupt it by speaking, and it may speak up by itself, for instance when something
-appears in a picture. To try it with a microphone: start the server, then `python tools/duplex_live.py`; it opens a page, which shows the words about when they are heard (the server sends them a second or two earlier), and has a clock, a timer and notes as tools. The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
+appears in a picture. The easiest way is [the page](#talk-with-minicpm-o). To try a server without it: `python tools/duplex_live.py` opens a small page of its own, which shows the words about when they are heard (the server sends them a second or two earlier), and has a clock, a timer and notes as tools. The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
 
 | From the program | |
 | --- | --- |

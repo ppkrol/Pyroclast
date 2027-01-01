@@ -228,6 +228,7 @@ function told(c, e) {
     if (c.home === chat) { follow = true; if (talk.length === 1) { $("talk").replaceChildren(); $("talk").dataset.key = ""; } drawLive(c.message); }
     if (!e.speech) c.line("off", "Its voice is not loaded, so it answers in writing only.");
     c.clock = setInterval(() => tick(c), 40);
+    keepCall(c); // so that it stands in the list, and can be found again from another chat
     drawChatState(); drawCall(); return;
   }
   if (e.type === "session.closed") return finish(c, e.reason === "client_closed" ? "" : (e.diagnostic && e.diagnostic.message) || ENDS[e.reason] || `The conversation has ended: ${e.reason}`);
@@ -299,13 +300,12 @@ function finish(c, why, before) {
   if (m) {
     m.seconds = (performance.now() - c.since) / 1000;
     if (why) c.line("off", why);
-    m.seconds < 1 && !m.lines.length ? cutCall(c) : (c.draw(), keepCall(c));
+    c.draw(); keepCall(c);
   }
-  if (why && (before || !m)) complain(why);
+  if (why && (before || !m || c.home !== chat || page !== "chat")) complain(why);
   if (call === c) call = null;
   drawChatState(); drawCall();
 }
-function cutCall(c) { const at = c.home.messages.indexOf(c.message); if (at >= 0) c.home.messages.splice(at, 1); if (c.message.box) c.message.box.remove(); }
 
 // ---------------------------------------------------------------- what the page shows of it
 let wanted = false; // the box for a conversation is open, though none has begun

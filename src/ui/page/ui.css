@@ -2152,7 +2152,6 @@ dialog#delete-dialog::backdrop { background: rgb(10 7 6 / 0.72); }
 /* ---------------------------------------------------------------- talking with the model (live.js) */
 #live { padding: 14px 16px; border: 1px solid var(--hairline-strong); border-radius: 14px; background-color: var(--surface-1); }
 #live-before, #live-during { display: grid; gap: 12px; }
-#live [hidden], #live-before[hidden], #live-during[hidden], #tape[hidden] { display: none; }
 .live-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0; }
 #live label { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 13.5px; }
 #live label[for="live-about"] { align-items: stretch; flex-direction: column; gap: 4px; }

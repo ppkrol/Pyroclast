@@ -2,6 +2,16 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
+## Unreleased
+
+**New**
+- **MiniCPM-o 5.5** (35B-A3B) in 4 and 8 bits (#193): it reads text and pictures, hears recordings, and speaks English and Chinese. [About it](docs/MODELS.md#minicpm-o-55)
+- **Live conversations on the page:** with this model there is a button **Live** in the chat. It listens and speaks at the same time, can be interrupted, sees your camera or screen, and has a clock, timers and notes. [How it works](docs/USAGE.md#talk-with-minicpm-o)
+- **Recordings and spoken answers** in the ordinary chat with it, and a switch for its thinking.
+- **For programs:** `input_audio` and spoken answers (`modalities`) in `/v1/chat/completions`, and live conversations with tools over a WebSocket, `/v1/realtime`. [API](docs/USAGE.md#live-conversations)
+
+It was tested on one PC (RX 7900 XTX, Ryzen 7 5800X3D, 64 GB of RAM, Windows 11).
+
 ## 0.7.4 - 2026-12-31
 
 **Fixed**

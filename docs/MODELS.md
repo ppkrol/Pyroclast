@@ -2,7 +2,7 @@
 
 [← Start page](../README.md)
 
-[Which one?](#which-one) · [Folders](#folders) · [NemoChonk](#nemochonk-nano-95b) ([finetunes](#nemochonk-finetunes-and-other-files)) · [Qwen4](#qwen4-35b-a3b) ([finetunes](#qwen4-finetunes-and-other-files)) · [Muse Glimmer](#muse-glimmer-15-30b) · [Qwen3.8-Flash-Next](#qwen38-flash-next) ([finetunes](#qwen38-flash-next-finetunes-and-other-files)) · [DeepSeek](#deepseek-v41-flash) · [Gemma 4](#gemma-4) · [Pictures](#pictures)
+[Which one?](#which-one) · [Folders](#folders) · [NemoChonk](#nemochonk-nano-95b) ([finetunes](#nemochonk-finetunes-and-other-files)) · [Qwen4](#qwen4-35b-a3b) ([finetunes](#qwen4-finetunes-and-other-files)) · [Muse Glimmer](#muse-glimmer-15-30b) · [Qwen3.8-Flash-Next](#qwen38-flash-next) ([finetunes](#qwen38-flash-next-finetunes-and-other-files)) · [DeepSeek](#deepseek-v41-flash) · [Gemma 4](#gemma-4) · [MiniCPM-o](#minicpm-o-55) · [Pictures](#pictures)
 
 One model runs at a time. Every model needs its own GPU code, so other models do not work. Finetunes do, if they are of [NemoChonk Nano 95B](#nemochonk-finetunes-and-other-files), [Qwen4 35B-A3B](#qwen4-finetunes-and-other-files), [Muse Glimmer 1.5 30B](#muse-finetunes-and-other-files), [Qwen3.8-Flash-Next](#qwen38-flash-next-finetunes-and-other-files) or [Gemma 4](#gemma-4) 26B-A4B and 31B.
 
@@ -23,6 +23,7 @@ One model runs at a time. Every model needs its own GPU code, so other models do
 | **DeepSeek V4.1 Flash, 2-bit** | 1,048,576 tokens | 553,455 | 96 GB of RAM, a 24 GB graphics card and a fast SSD with 242 GiB of room | `--model deepseek` |
 | **Gemma 4 26B-A4B, 4-bit** | 262,144 tokens | 32,000 | a 24 GB graphics card | `--model gemma-26b-qat` |
 | **Gemma 4 31B, 4-bit** | 35,840 tokens on a 24 GB card | 32,000 | a 24 GB graphics card | `--model gemma-31b-qat` |
+| **MiniCPM-o 5.5, 4-bit** | 262,144 tokens | 73,368 | tested with a 24 GB graphics card and 64 GB of RAM | `--model minicpm` |
 
 How fast each one is: [benchmarks](BENCHMARKS.md). Quantization (4-bit, 8-bit) stores a model's numbers in fewer bits so that it fits into memory.
 **Which Qwen4?** The 4-bit file is faster and needs less RAM, the 8-bit file is closer to the original model. The 3-bit file is for cards with 12 or 16 GB:
@@ -46,6 +47,7 @@ AI\
    ├─ DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF\     DeepSeek, 241 GiB with its word table, draft model and picture reader
    ├─ gemma-4-26B-A4B-it-qat-GGUF\     Gemma 4 26B-A4B, 14.6 GiB with its draft model and picture reader
    ├─ gemma-4-31B-it-qat-GGUF\ Gemma 4 31B, 17.5 GiB with its draft model and picture reader
+   ├─ MiniCPM-o-5_5-gguf\     MiniCPM-o, 23.0 GiB with what it sees, hears and speaks with, in the folders vision, audio, tts and token2wav-gguf
    ├─ Qwen4-35B-A3B-Unbound-GGUF\     Qwen4 Unbound, 33.9 GiB with its word table and picture reader
    └─ Qwen4-35B-A3B-GGUF\     its picture reader, 0.8 GiB (optional, for pictures), and one or both of:
       ├─ UD-Q4_K_XL\          Qwen4 in 4 bits, 33.7 GiB (its draft head is inside)
@@ -575,6 +577,35 @@ hf download unsloth/gemma-4-31B-it-qat-GGUF gemma-4-31B-it-qat-UD-Q4_K_XL.gguf m
 - **Also offered on the page:** the ordinary 4-bit files (`gemma-26b`, `gemma-31b`) and an 8-bit 26B-A4B (`gemma-26b-8bit`).
 
 Support for Gemma 4 was begun by [ppkrol](https://github.com/ppkrol) (#150). [Benchmarks](benchmarks/gemma.md)
+
+## MiniCPM-o 5.5
+
+Made by [OpenBMB](https://huggingface.co/openbmb/MiniCPM-o-5_5-gguf). Besides text it sees pictures, hears recordings and speaks, and it can do all of that at the same time: in a [live conversation](USAGE.md#talk-with-minicpm-o) it listens while it
+speaks, can be interrupted, and sees your camera or screen.
+
+```powershell
+hf download openbmb/MiniCPM-o-5_5-gguf --include "MiniCPM-o-5_5-Q4_K_M.gguf" "vision/*" "audio/*" "tts/*" "token2wav-gguf/*" --local-dir models\MiniCPM-o-5_5-gguf
+```
+
+The folders have to keep their names. For 8 bits take `MiniCPM-o-5_5-Q8_0.gguf`.
+
+| | 4-bit | 8-bit |
+| --- | --- | --- |
+| **Name** | `--model minicpm` | `--model minicpm-8bit` |
+| **On disk** | 19.7 GiB | 34.4 GiB |
+| **Writes** | 250 to 370 tok/s, in ordinary chats about 245 | about 160 tok/s |
+| **Live conversations** with tools and a picture every second | 95 of 100 seconds are ready within 0.48 s | within 0.86 s, which is close to too late |
+| **Type** | Mixture of experts: 40 layers with 256 experts each, 8 of them for each token, built like Qwen3.5 35B-A3B | the same |
+
+Both take 3.3 GiB more on disk: eyes 1.0, ears 0.6 and voice 1.6.
+
+- **Its voice** is off unless you ask for it (`--voice on`, or **Voice** in the settings), because it takes 1.5 GiB of graphics memory. It speaks English and Chinese with one voice; other languages come out as babble.
+- **Thinking** is off unless you ask for it. It knows no levels, only on and off.
+- **Not possible:** several agents at once together with the voice, a chat in fewer bits, old chat parts in RAM. There is no draft model for it yet, so only text that repeats is guessed ahead.
+- **Files whose names begin with `LCO`** are laid out for another program and do not run.
+- **Tested** on one PC only: RX 7900 XTX (24 GB), Ryzen 7 5800X3D, 64 GB of RAM, Windows 11. Measurements: [text](bench-results/2026-12-31-minicpm-o-text/README.md), [pictures](bench-results/2026-12-31-minicpm-o-pictures/README.md),
+  [hearing](bench-results/2026-12-31-minicpm-o-sound/README.md), [speech](bench-results/2026-12-31-minicpm-o-speech/README.md), [live conversations](bench-results/2026-12-31-minicpm-o-duplex/README.md), [with tools](bench-results/2027-01-01-minicpm-o-duplex-tools/README.md),
+  [on the page](bench-results/2027-01-01-minicpm-o-page/README.md).
 
 ## Pictures
 
