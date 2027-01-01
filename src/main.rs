@@ -207,7 +207,7 @@ fn say(a: &Args) -> Result<(), String> {
 /// `duplex FILE.wav`: a recording as one side of a live conversation, as fast as it goes. --out FILE.wav: both sides, left the recording, right the model;
 /// --trace FILE: what came of every second, a line of JSON each; --follow TRACE: says what is written there (of llama.cpp-omni or of this command), to compare the scores.
 fn duplex(a: &Args) -> Result<(), String> {
-    use minicpm::duplex::{prologue, Dialogue, Manner, HEARD};
+    use minicpm::{duplex::{prologue, prologue_tools, Dialogue, Manner, HEARD}, tools::{self, Close, Deed, Silent, Tools}};
     let read = |f: &str| std::fs::read(f).map_err(|e| format!("{f}: {e}"));
     let open = |f: &str| minicpm::sound::open(&read(f)?).map_err(|e| format!("{f}: {e}"));
     let file = a.pos.get(1).ok_or("duplex needs a recording")?;
@@ -220,21 +220,36 @@ fn duplex(a: &Args) -> Result<(), String> {
     let (mut e, tk) = load(&b)?;
     let mut voice = talker(&mut *e);
     if let Some(v) = &mut voice { e.overhear(v.ring()); v.v.speaker.sure = a.str("sure").is_some(); }
-    let d = Manner::default();
+    // {"tools":[..],"system":"..","results":[".."]}: a call gets the next result a second later, and the last one again and again
+    let with = a.str("tools").map(|f| json::J::parse(&String::from_utf8_lossy(&read(f)?)).map_err(|e| format!("{f}: {e}"))).transpose()?;
+    let d = Manner { steps: if with.is_some() { 25 } else { 20 }, ..Manner::default() };
     let mut m = Dialogue::new(Manner { temp: a.num("temp", d.temp)?, top_k: a.num("top-k", d.top_k)?, top_p: a.num("top-p", d.top_p)?, bar: a.num("bar", d.bar)?, seed: a.num("seed", 0u64)?, ..d });
     m.keep = a.str("trace").is_some();
     if let Some(f) = a.str("follow") {
         let text = String::from_utf8(read(f)?).map_err(|e| format!("{f}: {e}"))?;
         let lines: Vec<json::J> = text.lines().filter(|l| l.contains("\"ids\"")).map(json::J::parse).collect::<Result<_, _>>()?;
-        m.follow = Some(lines.iter().map(|l| l.get("ids").map_or(vec![], |x| x.arr().iter().filter_map(|n| n.num()).map(|n| n as u32).collect())).collect());
+        let of = |k: &str| lines.iter().map(|l| l.get(k).map_or(vec![], |x| x.arr().iter().filter_map(|n| n.num()).map(|n| n as u32).collect())).collect();
+        (m.follow, m.follow_silent) = (Some(of("ids")), with.as_ref().map(|_| of("silent")));
     }
     let look = |p: &PathBuf| picture::Picture::frame(1, &picture::open(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)?);
     let first = frames.first().map(look).transpose()?;
-    let start = prologue(&tk, a.str("system").unwrap_or(minicpm::duplex::SYSTEM), sample.as_deref());
+    let start = match &with {
+        None => prologue(&tk, a.str("system").unwrap_or(minicpm::duplex::SYSTEM), sample.as_deref()),
+        Some(w) => {
+            let t = Tools::new(w.get("tools").ok_or("--tools: a file with {\"tools\":[..]}")?)?;
+            let usual = tools::system(!frames.is_empty(), sample.is_some());
+            let s = prologue_tools(&tk, a.str("system").or(w.get("system").and_then(json::J::str)).unwrap_or(&usual), sample.as_deref(), "", &t);
+            m.silent = Some(Silent::new(t));
+            s
+        }
+    };
+    let begins: Vec<u32> = start.0.iter().copied().filter(|t| t >> 31 == 0).collect();
+    let results: Vec<&str> = with.as_ref().and_then(|w| w.get("results")).map_or(&[][..], json::J::arr).iter().filter_map(json::J::str).collect();
+    let mut calls = 0;
     let held = m.begin(&mut *e, senses(a).as_deref(), start, sample, a.num("window", 16384usize)?, first.as_ref())?;
     eprintln!("  the conversation holds {:.2} GiB of VRAM", held as f64 / (1u64 << 30) as f64);
     m.hear(&pcm);
-    let (mut trace, mut out, mut all) = (String::new(), vec![0f32; pcm.len() * 3 / 2 + 24000], vec![]);
+    let (mut trace, mut out, mut all) = (format!("{{\"start\":{begins:?}}}\n"), vec![0f32; pcm.len() * 3 / 2 + 24000], vec![]);
     for i in 0.. {
         let p = if frames.is_empty() { None } else { Some(look(&frames[i.min(frames.len() - 1)])?) };
         let Some(s) = m.second(&mut *e, voice.as_mut(), p.as_ref(), &tk)? else { break };
@@ -242,10 +257,29 @@ fn duplex(a: &Args) -> Result<(), String> {
         let ids: Vec<String> = std::iter::once(if s.speaks { tok::mini::TALK } else { tok::mini::LISTEN }).chain(s.words.iter().copied()).map(|x| x.to_string()).collect();
         let scores: Vec<String> = s.scores.iter().map(|r| format!("[{}]", r.iter().map(|(t, l)| format!("[{t},{l:.5}]")).collect::<Vec<_>>().join(","))).collect();
         trace += &format!("{{\"ids\":[{}],\"chance\":{:.6},\"over\":{},\"sounds\":{},\"scores\":[{}]}}\n", ids.join(","), s.chance, s.over, s.sounds, scores.join(","));
+        let mut done = vec![];
+        let q = m.quiet(&mut *e, &tk, None, &mut |d| if matches!(d, Deed::ThoughtOver(_) | Deed::Called(..)) { done.push(d) })?;
+        if let Some(q) = &q {
+            if q.close != Close::Nothing || q.steps.len() > 1 { println!("      silent: {} tokens in {:.0} ms, {:?}", q.steps.len(), q.ms, q.close); }
+            // it belongs to the same second
+            let scores: Vec<String> = q.scores.iter().map(|r| format!("[{}]", r.iter().map(|(t, l)| format!("[{t},{l:.5}]")).collect::<Vec<_>>().join(","))).collect();
+            trace.truncate(trace.len() - 2);
+            trace += &format!(",\"silent\":{:?},\"silent_scores\":[{}]}}\n", q.steps, scores.join(","));
+        }
+        for d in done {
+            match d {
+                Deed::Called(id, wire, call) => {
+                    println!("      calls {id}: {}", match &call { Ok((n, j)) => format!("{n} {}", j.python()), Err(e) => format!("{wire:?}: {e}") });
+                    if let (Ok(_), Some(r)) = (&call, results.get(calls.min(results.len().max(1) - 1))) { m.silent.as_mut().unwrap().result(&id, r, &tk, 4096)?; calls += 1; }
+                }
+                Deed::ThoughtOver(t) => println!("      thought: {t:?}"),
+                _ => {}
+            }
+        }
         let at = (i + 1) * 24000;
         if out.len() < at + s.sound.len() { out.resize(at + s.sound.len(), 0.0); }
         out[at..at + s.sound.len()].copy_from_slice(&s.sound);
-        all.push(s.ms.all);
+        all.push(s.ms.all + q.map_or(0.0, |q| q.ms));
     }
     e.live().unwrap().live_end();
     let word = |s: &str| a.str(s).map(|f| f.to_string());

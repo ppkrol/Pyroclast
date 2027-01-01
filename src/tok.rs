@@ -78,10 +78,22 @@ pub mod mini {
     pub const AUDIO_SLOT_END: u32 = 248147;
     pub const EVENT_SLOT: u32 = 248148;
     pub const EVENT_SLOT_END: u32 = 248149;
+    pub const RESULT: u32 = 248150; // what became of a tool call
+    pub const RESULT_END: u32 = 248151;
+    pub const CALL_ID: u32 = 248152;
+    pub const CALL_ID_END: u32 = 248153;
+    pub const STARTED: u32 = 248154; // the tool is at work
+    pub const ANSWER: u32 = 248066; // what it says
+    pub const ANSWER_END: u32 = 248067;
     pub const EVENT: u32 = 248157;
     pub const EVENT_END: u32 = 248158;
     pub const SPOKEN_SLOT: u32 = 248159;
     pub const SPOKEN_SLOT_END: u32 = 248160;
+    pub const SILENT_SLOT: u32 = 248161; // thoughts and tool calls, see src/minicpm/tools.rs
+    pub const SILENT_SLOT_END: u32 = 248162;
+    pub const NOTHING: u32 = 248163; // neither in this second
+    pub const SILENT_END: u32 = 248164; // no more of them
+    pub const SILENT_LATER: u32 = 248165; // it goes on in the next second
 }
 pub mod muse {
     pub const BEGIN: u32 = 200000;

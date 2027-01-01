@@ -11,6 +11,7 @@ pub mod ears;
 pub mod eyes;
 pub mod model;
 pub mod sound;
+pub mod tools;
 pub mod voice;
 // what is the same as in Qwen4 35B-A3B
 use crate::qwen4::maths;

@@ -2,7 +2,8 @@
 //   <unit> [<user_video_slot> a picture </user_video_slot>] <user_audio_slot> ten tokens of sound </user_audio_slot> <ai_spoken_slot>
 // and there the model decides whether to listen (<|listen|>) or to speak (<|speak|>, then at most 18 words, then <|chunk_eos|>), and the second ends with
 // </ai_spoken_slot></unit>. An answer goes on over as many seconds as it takes, until <|turn_eos|>; within it there is nothing to decide. What it says in a
-// second becomes a second of sound (voice/talk.rs). All this is the authors' protocol (cap_duplex.py), and so are the numbers in `Manner`.
+// second becomes a second of sound (voice/talk.rs). With tools a second has a second slot behind the spoken one, for what it does without a word (tools.rs). All this is the authors' protocol (cap_duplex.py), and so are the numbers in `Manner`.
+use super::tools::{self, Close, Deed, Silent};
 use super::voice::{talk::Talker, Dice};
 use crate::picture::Picture;
 use crate::run::{Engine, Live};
@@ -42,7 +43,12 @@ pub struct Dialogue {
     pub stop: Arc<AtomicBool>,
     /// for comparisons: what it has to say in each second, whatever it would like to; and whether to keep scores
     pub follow: Option<VecDeque<Vec<u32>>>, pub keep: bool,
+    /// with tools: what goes on without a word, and what that has to be, for comparisons
+    pub silent: Option<Silent>, pub follow_silent: Option<VecDeque<Vec<u32>>>, spoke: bool,
 }
+/// What came of a second's silent slot. `steps`: the tokens it wrote.
+#[derive(Clone, Debug)]
+pub struct Quiet { pub close: Close, pub steps: Vec<u32>, pub ms: f64, pub scores: Vec<Vec<(u32, f32)>> }
 /// The beginning of the chat. `sample`: a recording of the voice it is to have in mind.
 pub fn prologue(tk: &Tokenizer, system: &str, sample: Option<&Picture>) -> (Vec<u32>, usize) {
     let mut ids = vec![crate::tok::qwen::START];
@@ -58,9 +64,26 @@ pub fn prologue(tk: &Tokenizer, system: &str, sample: Option<&Picture>) -> (Vec<
     ids.push(crate::tok::qwen::END);
     (ids, at)
 }
+/// The beginning with tools. Here the authors' code reads every part by itself, and the texts before and behind the recording are the user's affair.
+pub fn prologue_tools(tk: &Tokenizer, before: &str, sample: Option<&Picture>, behind: &str, t: &tools::Tools) -> (Vec<u32>, usize) {
+    let mut ids = vec![crate::tok::qwen::START];
+    ids.extend(tk.encode("system\n"));
+    ids.extend(tk.encode(before));
+    let mut at = 0;
+    if let Some(s) = sample {
+        ids.push(SOUND);
+        at = ids.len();
+        ids.extend(s.ids());
+        ids.push(SOUND_END);
+    }
+    ids.extend(tk.encode(behind));
+    ids.extend(t.ids(tk));
+    ids.push(crate::tok::qwen::END);
+    (ids, at)
+}
 impl Dialogue {
     pub fn new(manner: Manner) -> Dialogue {
-        Dialogue { dice: Dice::new(manner.seed), manner, pcm: vec![0.0; BEFORE].into(), rest: vec![], starts: VecDeque::new(), said: vec![], open: false, n: 0, answers: 0, broken: vec![], stop: Arc::default(), follow: None, keep: false }
+        Dialogue { dice: Dice::new(manner.seed), manner, pcm: vec![0.0; BEFORE].into(), rest: vec![], starts: VecDeque::new(), said: vec![], open: false, n: 0, answers: 0, broken: vec![], stop: Arc::default(), follow: None, keep: false, silent: None, follow_silent: None, spoke: false }
     }
     /// Reads the beginning and holds what the conversation needs, for at least `positions` tokens of it. `frame`: a picture as large as any that will come. Returns the bytes of VRAM held.
     pub fn begin(&mut self, e: &mut dyn Engine, eyes: Option<&std::path::Path>, (mut ids, at): (Vec<u32>, usize), sample: Option<Arc<Picture>>, positions: usize, frame: Option<&Picture>) -> Result<usize, String> {
@@ -96,7 +119,10 @@ impl Dialogue {
         if let Some(p) = picture { l.live_see(p)?; }
         s.ms.see = over(t);
         let t = Instant::now();
-        s.forgot = self.make_room(l, MOST + picture.map_or(0, |p| p.tokens() + 2))?;
+        // what there is to tell of tools, and room for the silent slot
+        let quarter = self.longest(l);
+        let (told, more) = self.silent.as_mut().map_or((vec![], 0), |q| { let v = q.events(tk, quarter); let n = v.len() + q.steps[0].max(q.steps[1]) + 16; (v, n) });
+        s.forgot = self.make_room(l, MOST + picture.map_or(0, |p| p.tokens() + 2) + more)?;
         let mut ids = std::mem::take(&mut self.rest);
         self.starts.push_back(l.live_room().0 + ids.len());
         ids.push(UNIT);
@@ -112,7 +138,9 @@ impl Dialogue {
         ids.push(AUDIO_SLOT);
         seen.push((ids.len(), &sound));
         ids.extend((0..TEN as u64).map(|i| super::canvas::heard((self.n * TEN as u64 + i + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))));
-        ids.extend([AUDIO_SLOT_END, SPOKEN_SLOT]);
+        ids.push(AUDIO_SLOT_END);
+        ids.extend(told);
+        ids.push(SPOKEN_SLOT);
         self.n += 1;
         let going = self.open;
         l.live_awake(true);
@@ -160,25 +188,66 @@ impl Dialogue {
         let mut words = vec![];
         s.speaks = match &told { Some(x) => x.first() == Some(&TALK), None => !self.stop.load(SeqCst) && (self.open || s.chance > self.manner.bar) };
         let mut end = LISTEN;
+        let (going, silent) = (self.open, self.silent.is_some());
         if s.speaks {
             end = CHUNK_END;
             v.copy_from_slice(l.live_read(&[TALK], &[], &[], true)?);
             for j in 1..self.manner.steps - 1 {
                 if self.stop.load(SeqCst) { break; }
                 if self.keep { s.scores.push(best(&v, 8)); }
-                let w = match &told { Some(x) => x.get(j).copied().unwrap_or(CHUNK_END), None => draw(&mut v, &self.manner, &self.said, &mut self.dice) };
+                let w = match &told { Some(x) => x.get(j).copied().unwrap_or(CHUNK_END), None => {
+                    if silent { tools::spoken(&mut v, going, words.is_empty()); } else { never(&mut v); }
+                    draw(&mut v, &self.manner, &self.said, &mut self.dice)
+                } };
                 if matches!(w, CHUNK_END | CHUNK_SPOKEN) { end = w; break; }
                 if w < crate::tok::qwen::START - 1 { self.said.push(w); }
                 words.push((w, l.live_room().0));
                 v.copy_from_slice(l.live_read(&[w], &[], &[], true)?);
                 s.over = w == TURN_END;
+                if silent && (s.over || w == TTS_PAD) { break; }
             }
             self.open = !s.over;
         }
-        self.rest = vec![end, SPOKEN_SLOT_END, UNIT_END];
+        self.spoke = s.speaks;
+        self.rest = vec![end, SPOKEN_SLOT_END];
+        if !silent { self.rest.push(UNIT_END); }
         s.words = words.iter().map(|w| w.0).collect();
         s.ms.write = t.elapsed().as_secs_f64() * 1000.0;
         Ok(words)
+    }
+    /// The longest result of a tool, in tokens: a quarter of the context, because that much is forgotten at a time, and no more than can be read within a second.
+    pub fn longest(&self, l: &dyn Live) -> usize { (l.live_room().1 / 4).min(4096) }
+    /// The silent slot of the second that `second` has just done: thoughts and tool calls. Without tools there is none. `until`: then it has to go on in the next
+    /// second, even if there are steps left. `tell` hears what happens.
+    pub fn quiet(&mut self, e: &mut dyn Engine, tk: &Tokenizer, until: Option<Instant>, tell: &mut dyn FnMut(Deed)) -> Result<Option<Quiet>, String> {
+        let Some(mut q) = self.silent.take() else { return Ok(None) };
+        let l = e.live().ok_or("no live conversation")?;
+        l.live_awake(true);
+        let r = self.quietly(&mut q, l, tk, until, tell);
+        l.live_awake(false);
+        self.silent = Some(q);
+        r.map(Some)
+    }
+    fn quietly(&mut self, q: &mut Silent, l: &mut dyn Live, tk: &Tokenizer, until: Option<Instant>, tell: &mut dyn FnMut(Deed)) -> Result<Quiet, String> {
+        let t = Instant::now();
+        let told = self.follow_silent.as_mut().map(|f| f.pop_front().unwrap_or_default());
+        let most = told.as_ref().map_or(q.steps[self.spoke as usize], |x| x.len()).max(1);
+        let (mut steps, mut scores) = (vec![], vec![]);
+        let mut ids = std::mem::take(&mut self.rest);
+        ids.push(SILENT_SLOT);
+        q.begin();
+        let close = loop {
+            let v = l.live_read(&ids, &[], &[], true)?;
+            if self.keep { scores.push(best(v, 8)); }
+            let w = told.as_ref().and_then(|x| x.get(steps.len()).copied()).unwrap_or_else(|| q.choose(v));
+            steps.push(w);
+            ids = vec![w];
+            if let Some(c) = q.take(w, tk, tell)? { break c; }
+            if steps.len() >= most || until.is_some_and(|u| Instant::now() >= u) { q.pause(tell); ids.push(SILENT_LATER); break Close::Later; }
+        };
+        ids.extend([SILENT_SLOT_END, UNIT_END]);
+        self.rest = ids;
+        Ok(Quiet { close, steps, ms: t.elapsed().as_secs_f64() * 1000.0, scores })
     }
     /// If the context is nearly full, the oldest seconds are forgotten, at least a quarter of it. Returns how many tokens.
     fn make_room(&mut self, l: &mut dyn Live, need: usize) -> Result<usize, String> {
@@ -212,9 +281,9 @@ fn best(l: &[f32], n: usize) -> Vec<(u32, f32)> {
 }
 /// What may not be drawn within a second: decisions, and what only the program writes.
 const NEVER: [u32; 13] = [LISTEN, TALK, VIDEO_SLOT, VIDEO_SLOT_END, AUDIO_SLOT, AUDIO_SLOT_END, SPOKEN_SLOT, SPOKEN_SLOT_END, EVENT_SLOT, EVENT_SLOT_END, EVENT, EVENT_END, TTS_PAD];
+fn never(l: &mut [f32]) { for t in NEVER { l[t as usize] = f32::NEG_INFINITY; } }
 /// Draws the next word. Whether the second is over is asked first, by the model's own chances; then the words are cut and weighed as usual. Temperature 0: the likeliest.
 fn draw(l: &mut [f32], m: &Manner, said: &[u32], dice: &mut Dice) -> u32 {
-    for t in NEVER { l[t as usize] = f32::NEG_INFINITY; }
     let end = CHUNK_END as usize;
     let top = l.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if m.temp <= 0.0 { if l[end] == top { return CHUNK_END; } } else {
@@ -290,6 +359,7 @@ mod tests {
             let mut l = flat();
             for t in NEVER { l[t as usize] = 50.0; }
             l[42] = 0.0;
+            never(&mut l);
             assert_eq!(draw(&mut l, &Manner { temp, ..Manner::default() }, &[], &mut Dice::new(0)), 42);
         }
     }

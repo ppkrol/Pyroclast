@@ -68,7 +68,8 @@ impl crate::run::Live for Engine {
         let stands = ids.iter().filter(|&&t| word(t) != t).count();
         let ok = n > 0 && pos0 + n <= h.positions && seen.iter().map(|x| x.1.len()).sum::<usize>() == (stands - marks.len().min(stands)) * H && marks.iter().all(|m| m.0 < n && word(ids[m.0]) != ids[m.0] && word(m.1) == m.1) && seen.iter().all(|x| x.1.len() % H == 0 && x.0 + x.1.len() / H <= n && ids[x.0..x.0 + x.1.len() / H].iter().all(|&t| word(t) != t));
         if !ok { self.near.hearing = Some(h); return Err(format!("{n} tokens do not fit behind {pos0}, or something is missing that was heard or seen")); }
-        if n >= prompt_from() && n <= PAPERS * VT && scores {
+        // what was heard and seen stands in front, where there is paper for it; the result of a tool may follow, as long as it likes
+        if n >= prompt_from() && seen.iter().all(|x| x.0 + x.1.len() / H <= PAPERS * VT) && scores {
             let (r, to) = (self.live_prompt(&mut h, ids, seen, marks), h.scores);
             self.near.hearing = Some(h);
             return r.map(|_| unsafe { std::slice::from_raw_parts(to as *const f32, VOCAB) });
