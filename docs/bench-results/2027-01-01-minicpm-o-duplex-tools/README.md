@@ -59,6 +59,8 @@ interruption while a call is open, a client that vanishes with one, and a call t
     give more time than it counted with before, so the ten minutes above stay without gaps.
   - **A timer that was over, and no word of it.** The model speaks up about one even in the middle of a question (24 of 24 tries), but not always if the user has corrected it meanwhile ("make it five minutes instead": 4 of 8, [script](raw/timer-corrected.py)): it thinks the old one gone, and the page had
     no way to stop it. With the tool `stop_timer` it stopped the old one in 7 of 7 tries, and never when the user wanted a second one ([script](raw/timer-stopped.py)). Whoever gives it something that goes on by itself should give it a way to stop that, too.
+- **The same person once more**, with both put right: 32 s, 95 of 100 seconds within 282 ms, the slowest 381 ms, no gap. A timer of 20 s was set and nothing corrected. "Your twenty-second timer is up" stands on the page before the line that says the timer is over: the model said so before it was told. Whether it had
+  counted the seconds itself or meant that the timer was running was not looked into.
 
 ## Not as the authors do it, and not tried
 
