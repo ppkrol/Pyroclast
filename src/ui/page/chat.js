@@ -17,7 +17,7 @@ const canSendNow = () => canChat() || canAutoStart();
 
 // ---------------------------------------------------------------- signs on buttons
 const SIGNS = { send: "M12 19V5M5 12l7-7 7 7", halt: "M8 8h8v8H8z", clip: "M20 11.5l-8.2 8.2a5.3 5.3 0 0 1-7.5-7.5l8.6-8.6a3.5 3.5 0 0 1 5 5l-8.6 8.6a1.8 1.8 0 0 1-2.5-2.5l7.9-7.9",
-  copy: "M9 9h11v11H9zM5 15H4V4h11v1", did: "M5 12.5l4.5 4.5L19 7", again: "M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7", amend: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", down: "M12 5v14M5 12l7 7 7-7", plus: "M12 5v14M5 12h14",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1", did: "M5 12.5l4.5 4.5L19 7", hear: "M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a9 9 0 0 1 0 12", again: "M20 11a8 8 0 1 0-2.3 6.3M20 4v7h-7", amend: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4", down: "M12 5v14M5 12l7 7 7-7", plus: "M12 5v14M5 12h14",
   web: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM3 12h18M12 3c5 5 5 13 0 18c-5-5-5-13 0-18z", seek: "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM15.5 15.5L20 20", page: "M6 3h8l4 4v14H6zM9 11h6M9 15h6" };
 function sign(name) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS(s.namespaceURI, "path");
@@ -37,7 +37,9 @@ async function copyFrom(b, text) {
 function drawChatState() {
   const ready = canChat(), sendable = canSendNow();
   $("send").disabled = !sendable || !$("text").value.trim() && !files.length;
-  show($("send"), !writing); show($("halt"), !!writing);
+  show($("send"), !writing); show($("halt"), !!writing || aloud.busy);
+  const halt = writing ? "Stop writing" : "Stop speaking";
+  if ($("halt").title !== halt) { $("halt").title = halt; $("halt").setAttribute("aria-label", halt); }
   $("attach").disabled = !sendable;
   if ($("plus-btn")) $("plus-btn").disabled = false;
   if ($("menu-attach")) $("menu-attach").disabled = !sendable;
@@ -49,7 +51,7 @@ function drawChatState() {
     show($("chat-ctx"), showCtx);
   }
   if (typeof syncComposerMenus === "function") syncComposerMenus();
-  drawChats(); drawNeed(); drawWelcome();
+  drawChats(); drawNeed(); drawWelcome(); drawCall();
 }
 const stageNow = () => `${state.stage || "Starting"}, ${time(state.since || 0)}`;
 /// The models to offer: the one that ran last, then those that ran at some time, then the others.
@@ -60,7 +62,7 @@ function offered() {
 const startIt = (m, cls) => button("Start", cls, e => act(e.target, () => post("/api/start", { id: m.id })));
 /// A chat is open, but there is no model to go on with it.
 function drawNeed() {
-  const at = $("need"), on = state && talk.length > 0 && !canChat() && !(writing && growing && growing.starting), m = on && offered()[0], key = on ? `${state.engine} ${m && m.id}` : "";
+  const at = $("need"), on = state && talk.length > 0 && $("live").hidden && !canChat() && !(writing && growing && growing.starting), m = on && offered()[0], key = on ? `${state.engine} ${m && m.id}` : "";
   if (at.dataset.key !== key) {
     at.dataset.key = key; show(at, !!on);
     if (on) at.replaceChildren(el("span"), ...(state.engine === "loading" ? [] : [m ? startIt(m, "small") : null].filter(x => x)));
@@ -135,16 +137,17 @@ function drawChats() {
   show($("earlier"), chats.length > 0); show($("seek"), chats.length > 7 || words.length > 0); show($("none-found"), words.length > 0 && !list.length);
 }
 $("seek").oninput = drawChats;
-const KEPT = ["role", "content", "files", "steps", "reasoning_content", "thought", "thoughts", "numbers", "error"];
+const KEPT = ["role", "content", "files", "steps", "reasoning_content", "thought", "thoughts", "numbers", "error", "lines", "seconds"];
 async function saveChat(c) {
   if (c.gone || !c.messages.length) return;
   const now = Date.now() / 1000, first = c.messages[0];
   c.title = c.title || first.content.split("\n").find(l => l.trim()) || (first.files && first.files[0] && first.files[0].name) || "A chat";
   chats = [{ id: c.id, title: c.title.trim().slice(0, 80), time: now }, ...chats.filter(x => x.id !== c.id)];
   drawChats();
-  try { await post("/api/chats/save", { id: c.id, title: c.title, messages: c.messages.map(m => Object.fromEntries(KEPT.filter(k => m[k]).map(k => [k, m[k]]))) }); } catch (e) { complain(e instanceof TypeError ? GONE : e.message); }
+  try { await post("/api/chats/save", { id: c.id, title: c.title, messages: c.messages.map(m => Object.fromEntries(KEPT.filter(k => m[k]).map(k => [k, k === "lines" ? savedLines(m.lines) : m[k]]))) }); } catch (e) { complain(e instanceof TypeError ? GONE : e.message); }
 }
 function showChat(c) {
+  aloud.quiet();
   if (amended) amend(null);
   chat = c; talk = c.messages; follow = true;
   try { localStorage.setItem("chat", c.id); } catch (e) { /* then the next visit begins with a new chat */ }
@@ -161,10 +164,11 @@ async function openChat(id) {
   try {
     const list = await post("/api/chats/open", { id }), known = chats.find(c => c.id === id);
     const text = x => typeof x === "string" ? x : "";
-    showChat({ id, title: known ? known.title : "", messages: list.filter(m => m && (m.role === "user" || m.role === "assistant")).map(m => ({ role: m.role, content: text(m.content), files: Array.isArray(m.files) ? m.files.filter(f => f && typeof f.data === "string" && typeof f.name === "string") : [], steps: savedSteps(m.steps), reasoning_content: text(m.reasoning_content), thought: +m.thought || 0, thoughts: +m.thoughts || 0, numbers: text(m.numbers), error: text(m.error), done: true })) });
+    showChat({ id, title: known ? known.title : "", messages: list.filter(m => m && ["user", "assistant", "live"].includes(m.role)).map(m => m.role === "live" ? { role: "live", content: "", lines: savedLines(m.lines), seconds: +m.seconds || 0, done: true } : ({ role: m.role, content: text(m.content), files: Array.isArray(m.files) ? m.files.filter(f => f && typeof f.data === "string" && typeof f.name === "string") : [], steps: savedSteps(m.steps), reasoning_content: text(m.reasoning_content), thought: +m.thought || 0, thoughts: +m.thoughts || 0, numbers: text(m.numbers), error: text(m.error), done: true })) });
   } catch (e) { complain(e instanceof TypeError ? GONE : e.message); loadChats(); }
 }
 async function dropChat(id) {
+  if (call && call.home && call.home.id === id) { call.home.gone = true; finish(call, ""); }
   if (growing && growing.home.id === id) { growing.home.gone = true; if (writing) writing.abort(); writing = growing = null; }
   if (id === chat.id) { chat.gone = true; showChat(fresh()); }
   chats = chats.filter(c => c.id !== id); drawChats();
@@ -201,10 +205,13 @@ async function addFiles(list) {
         // a picture whose type the browser did not know goes by its name
         const kind = (f.name.match(PICTURE) || [, "png"])[1].toLowerCase().replace("jpg", "jpeg");
         files.push({ name: f.name || "picture", kind: "picture", data: /^data:image\//.test(data) ? data : data.replace(/^data:[^;,]*/, "data:image/" + kind), size: f.size });
+      } else if (SOUND.test(f.name) || /^audio\//.test(f.type)) {
+        if (!state || !state.hears) { no.push(`${f.name}: ${talker() ? "recordings work once the model runs, and only with the file it hears with." : "this model cannot hear recordings."}`); continue; }
+        files.push({ name: f.name || "recording", kind: "sound", data: `data:audio/${(f.name.match(SOUND) || [, "wav"])[1].toLowerCase()};base64,${base64Of(new Uint8Array(await f.arrayBuffer()))}`, size: f.size });
       } else {
         const text = f.size > MOST_TEXT ? null : asText(await f.arrayBuffer());
         if (f.size > MOST_TEXT) no.push(`${f.name}: text files can have 4 MiB at most.`);
-        else if (text == null) no.push(`${f.name} cannot be read here: only pictures and text files work, such as code, notes and tables in CSV.`);
+        else if (text == null) no.push(`${f.name} cannot be read here: only pictures${state && state.hears ? ", recordings" : ""} and text files work, such as code, notes and tables in CSV.`);
         else if (!text.trim()) no.push(`${f.name} is empty.`);
         else files.push({ name: f.name || "text", kind: "text", data: text, size: f.size });
       }
@@ -217,7 +224,8 @@ const kib = n => n < 1024 ? `${n} bytes` : n < 1 << 20 ? `${Math.round(n / 1024)
 function chip(f) {
   const picture = isPicture(f) ? el("img") : null;
   if (picture) { picture.src = f.data; picture.alt = ""; }
-  return [picture, el("span", "", f.name), el("span", "dim", kib(+f.size || 0))];
+  const play = isSound(f) ? signed("hear", "Listen to it", () => hearFile(f)) : null;
+  return [picture, play, el("span", "", f.name), el("span", "dim", kib(+f.size || 0))];
 }
 function drawFiles() {
   $("files").replaceChildren(...files.map(f => {
@@ -247,16 +255,17 @@ function forModel(m) {
     { role: "assistant", content: s.content, reasoning_content: s.thoughts, tool_calls: s.calls.map(c => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } })) },
     ...s.calls.map(c => ({ role: "tool", tool_call_id: c.id, content: c.text || "Stopped by the user." }))]),
     ...(m.content ? [{ role: "assistant", content: m.content, reasoning_content: m.reasoning_content }] : [])];
-  const all = m.files || [], sees = state && state.pictures, pictures = all.filter(f => isPicture(f) && sees);
-  const texts = all.filter(f => !pictures.includes(f)).map(f => {
+  const all = m.files || [], sees = state && state.pictures, pictures = all.filter(f => isPicture(f) && sees), sounds = all.filter(f => isSound(f) && state && state.hears);
+  const texts = all.filter(f => !pictures.includes(f) && !sounds.includes(f)).map(f => {
+    if (f.kind === "sound") return `(A recording, ${f.name}, was here. You cannot hear recordings.)`;
     if (f.kind === "picture") return `(A picture, ${f.name}, was here. You cannot see pictures.)`;
     let fence = "```";
     while (f.data.includes(fence)) fence += "`";
     return `File ${f.name}:\n${fence}\n${f.data.replace(/\s+$/, "")}\n${fence}`;
   });
   const text = [...texts, m.content].filter(x => x).join("\n\n");
-  if (!pictures.length) return { role: "user", content: text };
-  return { role: "user", content: [...pictures.map(f => ({ type: "image_url", image_url: { url: f.data } })), ...(text ? [{ type: "text", text }] : [])] };
+  if (!pictures.length && !sounds.length) return { role: "user", content: text };
+  return { role: "user", content: [...pictures.map(f => ({ type: "image_url", image_url: { url: f.data } })), ...sounds.map(f => ({ type: "input_audio", input_audio: { data: f.data } })), ...(text ? [{ type: "text", text }] : [])] };
 }
 
 // ---------------------------------------------------------------- the internet
@@ -447,6 +456,7 @@ $("talk").addEventListener("click", e => { const b = e.target.closest(".code .co
 // ---------------------------------------------------------------- drawing messages
 /// Boxes for one message; `m.box` holds them while an answer grows.
 function drawSaid(m, now) {
+  if (m.role === "live") return drawLive(m);
   if (!m.box) {
     const copy = signed("copy", m.role === "user" ? "Copy this message" : "Copy this answer", () => copyFrom(copy, m.content));
     if (m.role === "user") {
@@ -456,7 +466,7 @@ function drawSaid(m, now) {
     }
     const trace = el("details", "trace", el("summary", "", el("span", "trace-title"), el("span", "trace-chevron")), el("div", "thoughts"));
     trace.firstChild.addEventListener("click", () => { m.traceTouched = true; });
-    m.box = el("div", "said", trace, el("div", "looked"), el("div", "text"), el("p", "bad"), el("p", "embers", el("span", "trace-title"), el("span", "far")), el("div", "foot", el("span", "numbers"), copy, signed("again", "Try again", () => retry(m))));
+    m.box = el("div", "said", trace, el("div", "looked"), el("div", "text"), el("p", "bad"), el("p", "embers", el("span", "trace-title"), el("span", "far")), el("div", "foot", el("span", "numbers"), m.sound ? signed("hear", "Hear it again", () => hearAgain(m)) : null, copy, signed("again", "Try again", () => retry(m))));
     $("talk").append(m.box);
   }
   const [thoughts, looked, text, error, embers, foot] = m.box.children, all = [...(m.steps || []).map(s => s.thoughts), m.reasoning_content].filter(x => x && x.trim()).join("\n\n"), numbers = foot.firstChild, begun = m.done ? m.content : m.shown > 0;
@@ -613,7 +623,10 @@ const talkOf = a => a.home.messages;
 function drawIf(a) { if (a.home === chat && a.box) drawSaid(a, performance.now()); }
 async function answer() {
   const a = { role: "assistant", content: "", reasoning_content: "", numbers: "", shown: 0, born: [], cold: 0, home: chat, kept: performance.now() }, stop = writing = new AbortController();
-  const before = talk.filter(m => m.content || m.files && m.files.length || m.steps), looks = onWeb(), effort = $("effort").value;
+  const before = talk.filter(m => m.content || m.files && m.files.length || m.steps), looks = onWeb(), effort = effortNow();
+  let spoken = speaksUp();
+  aloud.quiet();
+  if (spoken) aloud.open().catch(() => {}); // here it is still the click that the browser wants for that
   const tuned = tuning(), sysText = tuned.prompt.trim();
   const sysParts = [looks ? webRules() : "", sysText].filter(x => x);
   const sum = { read: 0, readMs: 0, wrote: 0, wroteMs: 0 };
@@ -628,6 +641,7 @@ async function answer() {
     if (tuned.temperature !== "") body.temperature = Number(tuned.temperature);
     if (tuned.topP !== "") body.top_p = Number(tuned.topP);
     if (looks) body.tools = TOOLS;
+    if (spoken) { body.modalities = ["text", "audio"]; body.audio = { voice: "default", format: "pcm16" }; }
     let began = 0;
     const thought = () => { if (began) { a.thought = (a.thought || 0) + performance.now() - began; began = 0; } };
     const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: stop.signal });
@@ -649,7 +663,9 @@ async function answer() {
         if (p) a.reads = [p.processed, p.total, p.cache, p.time_ms / 1000];
         if (c && c.delta) {
           if (c.delta.reasoning_content) { began = began || performance.now(); a.reasoning_content += c.delta.reasoning_content; }
-          if (c.delta.content) { thought(); a.content += c.delta.content; }
+          const said = c.delta.content || c.delta.audio && c.delta.audio.transcript;
+          if (said) { thought(); a.content += said; }
+          if (c.delta.audio && c.delta.audio.data && !stop.signal.aborted) speakOn(a, c.delta.audio.data);
           for (const x of c.delta.tool_calls || []) { // an engine may send a call in pieces
             thought();
             const k = calls[x.index || 0] = calls[x.index || 0] || { id: "", name: "", args: "" }, f = x.function || {};
@@ -689,6 +705,8 @@ async function answer() {
         if (!canChat()) await wait(700);
       }
       a.starting = "";
+      spoken = speaksUp();
+      if (spoken) aloud.open().catch(() => {});
       drawIf(a);
     }
     for (let done = 0, extra = 0; ;) {
@@ -726,7 +744,7 @@ $("text").onkeydown = e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("ask").requestSubmit(); }
   if (e.key === "Escape" && amended) amend(null);
 };
-$("halt").onclick = () => { if (writing) writing.abort(); };
+$("halt").onclick = () => { aloud.quiet(); if (writing) writing.abort(); drawChatState(); };
 // a click anywhere in the box is meant for the text
 $("box").onclick = e => { if (e.target === $("box") || e.target.classList && e.target.classList.contains("row")) $("text").focus(); };
 try { $("effort").value = localStorage.getItem("effort") || ""; } catch (e) { /* no memory: automatic */ }
@@ -774,7 +792,9 @@ for (const id of Object.values(TUNES)) { $(id).value = kept(id); $(id).oninput =
 drawProfiles(kept("profile")); updateTuneSummary();
 
 // shadcn-style custom popover menus inside PromptInput (+ menu, Model Selector, Effort Selector)
-const EFFORT_LABELS = { "": "Auto", off: "Off", low: "Low", high: "High", max: "Max" };
+/// MiniCPM-o knows no levels: it thinks or it does not, and it does not unless asked to. That is remembered apart from the others' effort.
+const effortNow = () => talker() ? (kept("think") === "on" ? "high" : "off") : $("effort").value;
+const EFFORT_LABELS = { on: "On", "": "Auto", off: "Off", low: "Low", high: "High", max: "Max" };
 const MENUS = [
   ["plus-btn", "plus-menu"],
   ["model-menu-btn", "model-menu"],
@@ -798,11 +818,15 @@ function toggleMenu(btnId, menuId, onOpen) {
   b.setAttribute("aria-expanded", `${open}`);
 }
 function syncComposerMenus() {
-  const eff = $("effort") ? $("effort").value : "";
+  const mini = talker(), eff = mini ? (kept("think") === "on" ? "on" : "off") : $("effort") ? $("effort").value : "";
+  for (const id of ["effort-name", "effort-head"]) put($(id), mini ? "Thinking" : "Effort");
+  show($("menu-tape"), mini); show($("menu-speak"), mini); $("menu-tape").disabled = !(state && state.hears) || !!taping;
+  $("menu-speak").setAttribute("aria-checked", `${kept("speak") === "on"}`);
   if ($("effort-menu-label")) put($("effort-menu-label"), EFFORT_LABELS[eff] || "Auto");
   if ($("effort-menu")) {
     for (const item of $("effort-menu").querySelectorAll("[data-effort]")) {
       item.setAttribute("aria-checked", `${item.dataset.effort === eff}`);
+      show(item, item.dataset.effort === "off" || (item.dataset.effort === "on") === mini);
     }
   }
   if ($("menu-web")) $("menu-web").setAttribute("aria-checked", `${onWeb()}`);
@@ -847,6 +871,8 @@ if ($("plus-btn")) $("plus-btn").onclick = e => { e.stopPropagation(); toggleMen
 if ($("model-menu-btn")) $("model-menu-btn").onclick = e => { e.stopPropagation(); toggleMenu("model-menu-btn", "model-menu", populateModelMenu); };
 if ($("effort-menu-btn")) $("effort-menu-btn").onclick = e => { e.stopPropagation(); toggleMenu("effort-menu-btn", "effort-menu", syncComposerMenus); };
 if ($("menu-attach")) $("menu-attach").onclick = () => { closeMenus(); $("pick").click(); };
+$("menu-tape").onclick = () => { closeMenus(); tape(); };
+$("menu-speak").onclick = () => { closeMenus(); switchSpeech(); };
 if ($("menu-web")) $("menu-web").onclick = () => { setWeb(!onWeb()); drawWelcome(); closeMenus(); $("text").focus(); };
 if ($("web-chip")) $("web-chip").onclick = () => { setWeb(false); drawWelcome(); $("text").focus(); };
 if ($("menu-tune")) $("menu-tune").onclick = () => {
@@ -858,8 +884,8 @@ if ($("effort-menu")) {
   for (const item of $("effort-menu").querySelectorAll("[data-effort]")) {
     item.onclick = () => {
       const val = item.dataset.effort || "";
-      if ($("effort")) $("effort").value = val;
-      try { localStorage.setItem("effort", val); } catch (e) {}
+      if (talker()) kept("think", val);
+      else { if ($("effort")) $("effort").value = val; kept("effort", val); }
       syncComposerMenus();
       closeMenus();
       $("text").focus();

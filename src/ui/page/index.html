@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/ui.css">
 <script src="/ui.js" defer></script>
 <script src="/get.js" defer></script>
+<script src="/live.js" defer></script>
 <script src="/chat.js" defer></script>
 </head>
 <body>
@@ -118,12 +119,34 @@
             <p id="need" hidden></p>
             <p id="attach-note" role="status" hidden></p>
             <div id="starters" hidden></div>
+            <div id="live" hidden>
+              <div id="live-before">
+                <p class="live-row"><strong>Live conversation</strong><button type="button" id="live-leave" class="small">Close</button></p>
+                <p id="live-say" class="dim"></p>
+                <div class="live-row">
+                  <label for="live-see">Show it <select id="live-see"><option value="">nothing, only talk</option><option value="camera">the camera</option><option value="screen">the screen or a window</option></select></label>
+                  <label class="tick" for="live-tools"><input type="checkbox" id="live-tools" checked> Clock, timers and notes</label>
+                </div>
+                <label for="live-about">What it should know <input id="live-about" type="text" maxlength="4000" autocomplete="off" placeholder="Optional, e.g. You are a friendly English teacher."></label>
+                <p class="live-row"><button type="button" id="live-go" class="main">Start talking</button></p>
+              </div>
+              <div id="live-during" hidden>
+                <div class="live-row">
+                  <span id="live-state" role="status"><i></i><span></span></span><span id="live-level" class="level" aria-hidden="true"><i></i></span>
+                  <span class="live-buttons"><button type="button" id="live-mute" class="small" aria-pressed="false">Microphone off</button><button type="button" id="live-camera" class="small" aria-pressed="false">Show camera</button><button type="button" id="live-screen" class="small" aria-pressed="false">Show screen</button></span>
+                </div>
+                <video id="live-film" muted playsinline hidden></video>
+                <div class="live-row"><button type="button" id="live-stop">Interrupt (space)</button><button type="button" id="live-end" class="danger">End</button></div>
+                <p id="live-numbers" class="dim"></p>
+              </div>
+            </div>
             <div id="box">
               <p id="amending" hidden><span>You are changing an earlier message. What came after it will be replaced.</span><button type="button" id="leave" class="small">Leave it</button></p>
               <div id="attachments-row" hidden>
                 <ul id="files" hidden></ul>
                 <button type="button" id="web-chip" class="attach-chip" hidden title="Disable web search"><span>Web search</span><span aria-hidden="true">×</span></button>
               </div>
+              <p id="tape" class="live-row" hidden><span id="tape-time"></span><span id="tape-level" class="level" aria-hidden="true"><i></i></span><button type="button" id="tape-keep" class="main small">Done</button><button type="button" id="tape-drop" class="small">Discard</button></p>
               <textarea id="text" rows="1" placeholder="Ask anything..." aria-label="Message"></textarea>
               <div class="row composer-bar">
                 <div class="menu-wrap">
@@ -131,20 +154,24 @@
                   <div id="plus-menu" class="popover-menu" role="menu" hidden>
                     <button type="button" class="menu-item" role="menuitem" id="menu-attach"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5.3 5.3 0 0 1-7.5-7.5l8.6-8.6a3.5 3.5 0 0 1 5 5l-8.6 8.6a1.8 1.8 0 0 1-2.5-2.5l7.9-7.9"/></svg><span>Add photos and files</span></button>
                     <button type="button" class="menu-item" role="menuitemcheckbox" aria-checked="false" id="menu-web"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18c-5-5-5-13 0-18z"/></svg><span>Web search</span><span class="menu-check" aria-hidden="true"></span></button>
+                    <button type="button" class="menu-item" role="menuitem" id="menu-tape" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Record your voice</span></button>
+                    <button type="button" class="menu-item" role="menuitemcheckbox" aria-checked="false" id="menu-speak" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a9 9 0 0 1 0 12"/></svg><span>Speak the answers</span><span class="menu-check" aria-hidden="true"></span></button>
                     <div class="menu-sep" role="separator"></div>
                     <button type="button" class="menu-item" role="menuitem" id="menu-tune"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--popover)"/><circle cx="15" cy="12" r="2" fill="var(--popover)"/></svg><span id="menu-tune-label">Tuning</span></button>
                   </div>
                 </div>
                 <div class="composer-right">
+                  <button type="button" id="live-open" class="composer-menu-btn" title="Talk with the model: it listens, sees and speaks" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10v4M8 6.5v11M12 4v16M16 7.5v9M20 10v4"/></svg><span>Live</span></button>
                   <div class="menu-wrap">
                     <button type="button" id="model-menu-btn" class="composer-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Select model"><span id="model-menu-label">No model</span><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
                     <div id="model-menu" class="popover-menu align-end" role="menu" hidden></div>
                   </div>
                   <div class="menu-wrap">
-                    <button type="button" id="effort-menu-btn" class="composer-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Thinking effort"><span class="dim">Effort</span><span id="effort-menu-label">Auto</span><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
+                    <button type="button" id="effort-menu-btn" class="composer-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Thinking effort"><span class="dim" id="effort-name">Effort</span><span id="effort-menu-label">Auto</span><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg></button>
                     <div id="effort-menu" class="popover-menu align-end compact" role="menu" hidden>
-                      <div class="menu-label">Effort</div>
+                      <div class="menu-label" id="effort-head">Effort</div>
                       <button type="button" class="menu-item" role="menuitemradio" data-effort=""><span class="menu-check" aria-hidden="true"></span><span>Auto</span></button>
+                      <button type="button" class="menu-item" role="menuitemradio" data-effort="on" hidden><span class="menu-check" aria-hidden="true"></span><span>On</span></button>
                       <button type="button" class="menu-item" role="menuitemradio" data-effort="off"><span class="menu-check" aria-hidden="true"></span><span>Off</span></button>
                       <button type="button" class="menu-item" role="menuitemradio" data-effort="low"><span class="menu-check" aria-hidden="true"></span><span>Low</span></button>
                       <button type="button" class="menu-item" role="menuitemradio" data-effort="high"><span class="menu-check" aria-hidden="true"></span><span>High</span></button>

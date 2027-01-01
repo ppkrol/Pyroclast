@@ -359,7 +359,7 @@ function draw() {
   document.title = s.engine === "ready" ? (writing ? `${speed(s.speed)} tokens/s - Pyroclast` : "Pyroclast") : s.engine === "none" ? "Pyroclast" : `${WORDS[s.engine]} - Pyroclast`;
   put($("strip-name"), s.engine === "none" ? "No model" : nameNow());
   if ($("strip-live")) {
-    const liveText = s.engine === "none" ? "" : s.engine === "loading" ? (s.stage || "Loading") : s.engine === "crashed" ? "Stopped with an error" : writing && s.speed > 0 ? `Writing ${speed(s.speed)} t/s` : reading ? "Reading prompt" : "Idle";
+    const liveText = s.engine === "none" ? "" : s.engine === "loading" ? (s.stage || "Loading") : s.engine === "crashed" ? "Stopped with an error" : call ? "In a conversation" : writing && s.speed > 0 ? `Writing ${speed(s.speed)} t/s` : reading ? "Reading prompt" : "Idle";
     put($("strip-live"), liveText);
   }
   if ($("strip-hw")) {

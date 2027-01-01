@@ -2148,3 +2148,34 @@ dialog#delete-dialog::backdrop { background: rgb(10 7 6 / 0.72); }
   .bar.busy i { width: 100%; background-color: var(--rust); transform: none; }
   button:not(:disabled):active, .button:active { transform: none; }
 }
+
+/* ---------------------------------------------------------------- talking with the model (live.js) */
+#live { padding: 14px 16px; border: 1px solid var(--hairline-strong); border-radius: 14px; background-color: var(--surface-1); }
+#live-before, #live-during { display: grid; gap: 12px; }
+#live [hidden], #live-before[hidden], #live-during[hidden], #tape[hidden] { display: none; }
+.live-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0; }
+#live label { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 13.5px; }
+#live label[for="live-about"] { align-items: stretch; flex-direction: column; gap: 4px; }
+#live input[type="text"] { width: 100%; }
+#live-say, #live-numbers { margin: 0; font-size: 13.5px; }
+#live-numbers { min-height: 1.5em; font-size: 12px; }
+#live-state { display: inline-flex; align-items: center; gap: 8px; min-width: 132px; color: var(--name); font-weight: 600; }
+#live-state i { width: 10px; height: 10px; border-radius: 50%; background-color: var(--line); }
+#live-state.listening i { background-color: #4fa3e0; }
+#live-state.speaking i { background-color: var(--flame); }
+#live-state.muted i { background-color: var(--bad); }
+.level { flex: 1 1 60px; max-width: 160px; height: 5px; border-radius: 3px; background-color: var(--ash); overflow: hidden; }
+.level i { display: block; width: 0; height: 100%; background-color: #4fa3e0; transition: width 100ms linear; }
+.live-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.live-buttons [aria-pressed="true"] { border-color: var(--ember); color: var(--flame); }
+#live-film { max-width: 220px; max-height: 150px; border-radius: 8px; background-color: var(--surface-code); }
+#live-open { color: var(--flame); }
+#tape { justify-content: flex-start; padding-bottom: 8px; font-size: 13.5px; color: var(--title); }
+#live:not([hidden]) ~ #box, #ask:has(#live:not([hidden])) #starters { display: none; }
+.talking nav a[href="#chat"]::after { content: ""; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background-color: var(--flame); }
+.live-head { margin: 0 0 10px; font-size: 12.5px; }
+.live-lines > * + * { margin-top: 8px; }
+.live-lines p { margin-bottom: 0; }
+.live-tool, .live-off, .live-thought { color: var(--muted-foreground); font-size: 13px; }
+.live-note { padding: 8px 12px; border-inline-start: 2px solid var(--flame); background-color: var(--surface-2); white-space: pre-wrap; }
+@media (max-width: 860px) { .live-buttons { margin-left: 0; } }
