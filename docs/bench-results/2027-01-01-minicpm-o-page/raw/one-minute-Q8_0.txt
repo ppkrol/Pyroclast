@@ -1,0 +1,26 @@
+62 seconds, 95 of 100 took at most 728 ms, the slowest 778 ms; no gaps in the sound
+frames: 623
+Live conversation, 1 min 2 s. It shows what the model said, not what you said.
+
+Looked at the clock
+
+Let me check the current time for you.
+
+It's Friday, January first, twenty twenty-seven at twelve fifty-eight and fifty-nine seconds.
+
+Sure thing, starting a twenty second timer for your eggs.
+
+Timer for 20 s: eggs
+
+Timer stopped
+
+Okay, stopping that one and setting a five-minute timer for the eggs.
+
+Timer for 5 min 0 s: eggs
+
+For soft-boiled eggs, about six to seven minutes is usually perfect.
+
+Buy milk and bread
+
+Got it, writing down your shopping list now.
+errors [] | message: 

@@ -1,0 +1,126 @@
+300 seconds, 95 of 100 took at most 455 ms, the slowest 483 ms; no gaps in the sound
+frames: 3003
+Live conversation, 5 min 0 s. It shows what the model said, not what you said.
+
+Looked at the clock
+
+Let me check the time for you.
+
+It's Friday, January first, twenty twenty-seven at twelve fifty-three and thirty-five seconds.
+
+Got it, setting a twenty-second timer for the eggs now.
+
+Timer for 20 s: eggs
+
+Timer stopped
+
+Okay, switching that to five minutes instead.
+
+Timer for 5 min 0 s: eggs
+
+Done, I've set a five-minute timer for the eggs.
+
+For soft-boiled eggs, about six to seven minutes is usually right.
+
+Buy milk and bread
+
+Sure, I'll write that note down for you.
+
+Your note is written: Buy milk and bread.
+
+Looked at the clock
+
+Let me check the time for you.
+
+It's Friday, January first, twenty twenty-seven at twelve fifty-four and forty-one seconds.
+
+Setting a twenty-second timer for the eggs now.
+
+Timer for 20 s: eggs
+
+Timer stopped
+
+Changing that to five minutes for the eggs.
+
+Timer for 5 min 0 s: eggs
+
+Done, I've set a five-minute timer for the eggs.
+
+For soft-boiled eggs, six to seven minutes is typically perfect.
+
+Buy milk and bread
+
+Writing that note for you now.
+
+Your note is written: Buy milk and bread.
+
+Looked at the clock
+
+Checking the current time for you.
+
+It's Friday, January first, twenty twenty-seven at twelve fifty-five and forty-seven seconds.
+
+Setting a twenty-second timer for the eggs now.
+
+Timer for 20 s: eggs
+
+Timer stopped
+
+Switching that to five minutes for the eggs.
+
+Timer for 5 min 0 s: eggs
+
+Done, I've set a five-minute timer for the eggs.
+
+For soft-boiled eggs, six to seven minutes is usually ideal.
+
+Buy milk and bread
+
+Writing that note for you now.
+
+Your note is written: Buy milk and bread.
+
+Looked at the clock
+
+Let me check the current time for you.
+
+It's Friday, January first, twenty twenty-seven at twelve fifty-six and fifty-three seconds.
+
+Setting a twenty-second timer for the eggs now.
+
+Timer for 20 s: eggs
+
+Timer stopped
+
+Changing that to five minutes for the eggs.
+
+Timer for 5 min 0 s: eggs
+
+Done, I've set a five-minute timer for the eggs.
+
+For soft-boiled eggs, six to seven minutes is typically perfect.
+
+Buy milk and bread
+
+Writing that note for you now.
+
+Your note is written: Buy milk and bread.
+
+Looked at the clock
+
+Let me check the current time for you.
+
+It's Friday, January first, twenty twenty-seven at twelve fifty-seven and fifty-nine seconds.
+
+Setting a twenty-second timer for the eggs now.
+
+Timer for 20 s: eggs
+
+Timer stopped
+
+Switching that to five minutes for the eggs.
+
+Timer for 5 min 0 s: eggs
+
+Done, I've set a five-minute timer for the eggs.
+errors [] | message: 
