@@ -18,10 +18,11 @@ pub fn site() -> String { std::env::var("PYROCLAST_HUB").ok().filter(|s| s.start
 
 const GIB: f64 = (1u64 << 30) as f64;
 /// Files of a project: all whose path fits `what`, in which one * may stand for anything. `to`: their folder in the folder of the models.
+#[derive(Clone, Copy)]
 struct Take { repo: &'static str, what: &'static str, to: &'static str, role: Role }
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Role { Model, Table, Draft, Eyes }
-impl Role { fn name(self) -> &'static str { match self { Role::Model => "the model", Role::Table => "word table for the layers", Role::Draft => "draft model, for speed", Role::Eyes => "picture reader" } } }
+enum Role { Model, Table, Draft, Eyes, Ears, Voice }
+impl Role { fn name(self) -> &'static str { match self { Role::Model => "the model", Role::Table => "word table for the layers", Role::Draft => "draft model, for speed", Role::Eyes => "picture reader", Role::Ears => "for recordings and live conversations", Role::Voice => "its voice" } } }
 /// A model that was tested here. `id`: its name after --model. `file`: the name of its file without the number of the part, by which it is
 /// recognised in any folder. The folders are those where `model_dir` in main.rs looks for that name.
 struct Offer { id: &'static str, file: &'static str, kind: Kind, title: &'static str, quant: &'static str, bits: u32, about: &'static str, take: &'static [Take] }
@@ -35,7 +36,10 @@ const G31: &str = "unsloth/gemma-4-31B-it-GGUF";
 const G31Q: &str = "unsloth/gemma-4-31B-it-qat-GGUF";
 const G26: &str = "unsloth/gemma-4-26B-A4B-it-GGUF";
 const G26Q: &str = "unsloth/gemma-4-26B-A4B-it-qat-GGUF";
-const OFFERS: [Offer; 15] = [
+const MINI: &str = "openbmb/MiniCPM-o-5_5-gguf";
+/// What MiniCPM-o sees, hears and speaks with, in folders of these names beside the model.
+const MINI_HELP: [Take; 4] = [t(MINI, "vision/*.gguf", "MiniCPM-o-5_5-gguf/vision", Role::Eyes), t(MINI, "audio/*.gguf", "MiniCPM-o-5_5-gguf/audio", Role::Ears), t(MINI, "tts/*.gguf", "MiniCPM-o-5_5-gguf/tts", Role::Voice), t(MINI, "token2wav-gguf/*.gguf", "MiniCPM-o-5_5-gguf/token2wav-gguf", Role::Voice)];
+const OFFERS: [Offer; 17] = [
     Offer { id: "qwen4-4bit", file: "Qwen4-35B-A3B-UD-Q4_K_XL", kind: Kind::Qwen4, title: "Qwen4 35B-A3B", quant: "UD-Q4_K_XL", bits: 4, about: "Fast, and a good all-rounder for chat and code.",
         take: &[t(QWEN, "UD-Q4_K_XL/*.gguf", "Qwen4-35B-A3B-GGUF/UD-Q4_K_XL", Role::Model), QWEN_EYES] },
     Offer { id: "qwen4-3bit", file: "Qwen4-35B-A3B-UD-Q3_K_XL", kind: Kind::Qwen4, title: "Qwen4 35B-A3B", quant: "UD-Q3_K_XL", bits: 3, about: "For cards with 12 or 16 GB: faster there than the 4-bit file, but less exact.",
@@ -72,6 +76,10 @@ const OFFERS: [Offer; 15] = [
     Offer { id: "deepseek", file: "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS", kind: Kind::DeepSeek, title: "DeepSeek V4.1 Flash", quant: "GSQ-RCO-IQ2_XXS", bits: 2, about: "The largest one by far, and slower than the others. Made and tested with 96 GB of RAM and a fast SSD.",
         take: &[t("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-*.gguf", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", Role::Model), t("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "*-Engram-IQ4_NL.gguf", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", Role::Table),
             t("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "dspark-*-MXFP4.gguf", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", Role::Draft), t("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "mmproj-*-BF16.gguf", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", Role::Eyes)] },
+    Offer { id: "minicpm", file: "MiniCPM-o-5_5-Q4_K_M", kind: Kind::MiniCpm, title: "MiniCPM-o 5.5", quant: "Q4_K_M", bits: 4, about: "Sees, hears and speaks: you can talk with it live, in English or Chinese, and show it your camera or screen. Made and tested with a 24 GB card and 64 GB of RAM.",
+        take: &[t(MINI, "MiniCPM-o-5_5-Q4_K_M.gguf", "MiniCPM-o-5_5-gguf", Role::Model), MINI_HELP[0], MINI_HELP[1], MINI_HELP[2], MINI_HELP[3]] },
+    Offer { id: "minicpm-8bit", file: "MiniCPM-o-5_5-Q8_0", kind: Kind::MiniCpm, title: "MiniCPM-o 5.5", quant: "Q8_0", bits: 8, about: "Closer to the original model, but slower. Live conversations have less time to spare than with the 4-bit file.",
+        take: &[t(MINI, "MiniCPM-o-5_5-Q8_0.gguf", "MiniCPM-o-5_5-gguf", Role::Model), MINI_HELP[0], MINI_HELP[1], MINI_HELP[2], MINI_HELP[3]] },
 ];
 const NEMO_DRAFT: Take = t("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", "NemoChonk-MTP", Role::Draft);
 const NEMO_EYES: Take = t("AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF", "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf", "NemoChonk-llama", Role::Eyes);
@@ -88,8 +96,9 @@ fn family(k: Kind) -> [Option<Take>; 3] {
     }
 }
 /// What to search for: the names under which the families are found. The number: how many numbers such a model has, in billions.
-const FAMILIES: [(&str, &str, Kind, f64); 7] = [("qwen4", "Qwen4-35B-A3B", Kind::Qwen4, 56.4), ("nemochonk", "NemoChonk-Nano-95B", Kind::NemoChonk, 95.0), ("muse", "Muse-Glimmer-1.5-30B", Kind::Muse, 27.9),
-    ("gemma-26b", "gemma-4-26B-A4B", Kind::Gemma26, 25.2), ("gemma-31b", "gemma-4-31B", Kind::Gemma31, 30.7), ("flash-next", "Qwen3.8-Flash-Next", Kind::FlashNext, 179.6), ("deepseek", "DeepSeek-V4.1-Flash", Kind::DeepSeek, 500.0)];
+const FAMILIES: [(&str, &str, Kind, f64); 8] = [("qwen4", "Qwen4-35B-A3B", Kind::Qwen4, 56.4), ("nemochonk", "NemoChonk-Nano-95B", Kind::NemoChonk, 95.0), ("muse", "Muse-Glimmer-1.5-30B", Kind::Muse, 27.9),
+    ("gemma-26b", "gemma-4-26B-A4B", Kind::Gemma26, 25.2), ("gemma-31b", "gemma-4-31B", Kind::Gemma31, 30.7), ("flash-next", "Qwen3.8-Flash-Next", Kind::FlashNext, 179.6), ("deepseek", "DeepSeek-V4.1-Flash", Kind::DeepSeek, 500.0),
+    ("minicpm", "MiniCPM-o-5_5", Kind::MiniCpm, 34.7)];
 /// The orders the page offers, as the site calls them.
 const ORDERS: [&str; 4] = ["downloads", "likes", "lastModified", "createdAt"];
 /// A project in the list of a search. `bits`: of the models in it, by the names of its files, each with how it would fit this PC.
@@ -108,6 +117,7 @@ fn belongs(of: &str, arch: &str, total: f64) -> bool {
         "deepseek" => arch == "deepseek41",
         "gemma-26b" => arch == "gemma4" && (24e9..27e9).contains(&total),
         "gemma-31b" => arch == "gemma4" && (29e9..33e9).contains(&total),
+        "minicpm" => arch == "qwen35moe" && total == 34_659_988_096.0, // others with this architecture have more or fewer words
         _ => false,
     }
 }
@@ -148,6 +158,12 @@ pub fn fit(kind: Kind, main: u64, draft: u64, card: f64, ram: f64) -> (Level, St
             if ram >= main + 5.0 { (Good, "Fits into the memory of your PC.".into()) }
             else if ram >= 29.0 { (Slow, format!("Larger than your RAM ({ram:.0} GB): a part of it stays on the drive, which has to be an SSD. It runs, but slower.")) }
             else { (No, format!("Your PC has {ram:.0} GB of RAM. It was never run with less than 32 GB.")) }
+        }
+        Kind::MiniCpm => {
+            // run with a card of 24 GB and 64 GB of RAM only
+            if ram < main + 5.0 { (No, format!("Your PC has {ram:.0} GB of RAM, and it needs about {:.0}. It was never run with a part on the drive.", (main + 5.0).ceil())) }
+            else if card > 19.0 { (Good, "Fits into the memory of your PC.".into()) }
+            else { (Slow, format!("It was only tested with a card of 24 GB. With {card:.0} GB it may be too slow for live conversations.")) }
         }
         Kind::FlashNext | Kind::DeepSeek => {
             // Flash-Next was run with 104 GiB of files and 96 GB of RAM: its word table stays on the SSD, a part of the experts lies on the card.
@@ -266,10 +282,11 @@ impl Hub {
 
     /// The models of our list. Nothing is asked for on the internet, so the sizes are those of the files on the day they were tested.
     pub fn offers(card: f64, ram: f64) -> String {
-        const SIZES: [(&str, u64, u64, u64); 15] = [("qwen4-4bit", 36_239_364_384, 0, 37_142_186_528), ("qwen4-3bit", 30_881_001_760, 0, 31_783_823_904), ("qwen4", 62_290_657_568, 2_006_805_984, 65_200_285_696), ("qwen4-unbound", 35_505_197_504, 0, 36_408_019_424),
+        const SIZES: [(&str, u64, u64, u64); 17] = [("qwen4-4bit", 36_239_364_384, 0, 37_142_186_528), ("qwen4-3bit", 30_881_001_760, 0, 31_783_823_904), ("qwen4", 62_290_657_568, 2_006_805_984, 65_200_285_696), ("qwen4-unbound", 35_505_197_504, 0, 36_408_019_424),
             ("nemochonk", 53_382_543_904, 3_530_492_736, 60_288_515_360), ("muse-3bit", 12_627_774_976, 1_883_980_192, 16_176_048_928), ("muse-int4", 15_686_273_440, 1_883_980_192, 19_234_547_392), ("muse", 20_137_128_224, 1_573_620_736, 25_563_535_680),
             ("flash-next", 111_334_654_778, 2_786_568_256, 115_028_765_978), ("deepseek", 249_400_979_751, 8_506_280_032, 258_879_467_879),
-            ("gemma-26b-qat", 14_249_047_104, 251_939_328, 15_695_814_688), ("gemma-26b", 16_947_541_728, 461_766_816, 18_604_136_800), ("gemma-26b-8bit", 27_636_232_928, 461_766_816, 29_292_828_000), ("gemma-31b-qat", 17_287_670_048, 279_955_968, 18_768_352_512), ("gemma-31b", 17_399_835_584, 514_687_104, 19_115_249_184)];
+            ("gemma-26b-qat", 14_249_047_104, 251_939_328, 15_695_814_688), ("gemma-26b", 16_947_541_728, 461_766_816, 18_604_136_800), ("gemma-26b-8bit", 27_636_232_928, 461_766_816, 29_292_828_000), ("gemma-31b-qat", 17_287_670_048, 279_955_968, 18_768_352_512), ("gemma-31b", 17_399_835_584, 514_687_104, 19_115_249_184),
+            ("minicpm", 21_166_323_776, 0, 24_663_487_616), ("minicpm-8bit", 36_902_474_176, 0, 40_399_638_016)];
         let list: Vec<String> = OFFERS.iter().map(|o| {
             let (_, main, draft, all) = SIZES.iter().find(|s| s.0 == o.id).unwrap();
             let (level, say) = fit(o.kind, *main, *draft, card, ram);
@@ -352,7 +369,7 @@ impl Hub {
         if verdict.ok {
             let [d, e, _] = family(verdict.kind);
             if !draft_inside && !here(&dir, verdict.kind, Role::Draft) { if let Some(k) = d { draft = self.take(&k, &if k.to.is_empty() { dir.clone() } else { under(folder, k.to) })?.pop(); } }
-            if !here(&dir, verdict.kind, Role::Eyes) {
+            if verdict.kind != Kind::MiniCpm && !here(&dir, verdict.kind, Role::Eyes) {
                 // the project's own, in 16 bits if there is one
                 let mut o = own(&|n| n.contains("mmproj") && n.ends_with(".gguf"));
                 o.sort_by_key(|r| { let n = r.path.to_uppercase(); if n.contains("BF16") { 0 } else if n.contains("F16") { 1 } else if n.contains("F32") { 3 } else { 2 } });
@@ -366,6 +383,7 @@ impl Hub {
         }
         let fit = fit(verdict.kind, main, draft.as_ref().map_or(0, |d: &(Item, Role)| d.0.bytes), card, ram);
         all.extend(draft.into_iter().chain(eyes));
+        if verdict.ok && verdict.kind == Kind::MiniCpm { for k in &MINI_HELP { all.extend(self.take(k, &dir.join(k.to.rsplit('/').next().unwrap()))?); } }
         let (items, roles) = all.into_iter().unzip();
         let (title, quant, _) = models::quant(models::part(first.file_name().unwrap().to_string_lossy().as_ref()).0);
         Ok(Plan { title: if quant.is_empty() { title } else { format!("{title}, {quant}") }, kind: verdict.kind, items, roles, repo: repo.into(), first, verdict, fit, folder: folder.into() })
@@ -458,7 +476,7 @@ fn groups(list: &[Remote]) -> Vec<(String, Vec<Remote>)> {
     let mut all: std::collections::BTreeMap<String, Vec<Remote>> = Default::default();
     for r in list {
         let (dir, n) = r.path.rsplit_once('/').unwrap_or(("", &r.path));
-        if !n.to_lowercase().ends_with(".gguf") || gguf::is_companion(n) || gguf::is_table_name(n) || n.to_lowercase().contains("imatrix") { continue; }
+        if !n.to_lowercase().ends_with(".gguf") || crate::minicpm::is_helper(&r.path) || gguf::is_companion(n) || gguf::is_table_name(n) || n.to_lowercase().contains("imatrix") { continue; }
         let name = models::part(n).0;
         all.entry(if dir.is_empty() { name.into() } else { format!("{dir}/{name}") }).or_default().push(r.clone());
     }
@@ -503,6 +521,7 @@ mod tests {
         assert!(belongs("muse", "muse-glimmer", 27_854_794_240.0) && belongs("nemochonk", "mistral5", 0.0) && belongs("deepseek", "deepseek41", 0.0));
         // Gemma 4 comes in more sizes than the two
         for (total, small, large) in [(25_233_142_046.0, true, false), (30_697_345_596.0, false, true), (7_518_069_290.0, false, false)] { assert_eq!((belongs("gemma-26b", "gemma4", total), belongs("gemma-31b", "gemma4", total)), (small, large), "{total}"); }
+        assert!(belongs("minicpm", "qwen35moe", 34_659_988_096.0) && !belongs("minicpm", "qwen35moe", 35e9));
         assert!(!belongs("qwen4", "qwen35moe", 35e9) && !belongs("muse", "", 0.0) && !belongs("", "qwen4exp", 0.0));
     }
     #[test] fn only_plain_paths() {
@@ -537,6 +556,12 @@ mod tests {
         let l: Vec<Remote> = ["M-IQ3_S-00001-of-00002.gguf", "ngram/M-ngram-Q8_0.gguf", "engram/M-engram-IQ4_NL.gguf", "hotswap/M-ngram-Q8_0-00002-of-00002.gguf"].iter().map(|p| Remote { path: p.to_string(), bytes: 1, sha: String::new() }).collect();
         assert_eq!(groups(&l).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["M-IQ3_S"]);
     }
+    #[test] fn ears_and_voice_are_no_models() {
+        let l: Vec<Remote> = ["MiniCPM-o-5_5-Q4_K_M.gguf", "audio/MiniCPM-o-5_5-audio-F16.gguf", "token2wav-gguf/encoder.gguf", "tts/MiniCPM-o-5_5-tts-F16.gguf", "vision/MiniCPM-o-5_5-vision-F16.gguf"].iter().map(|p| Remote { path: p.to_string(), bytes: 1, sha: String::new() }).collect();
+        assert_eq!(groups(&l).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["MiniCPM-o-5_5-Q4_K_M"]);
+        // every one of them belongs to what is downloaded, in a folder of its own
+        for o in OFFERS.iter().filter(|o| o.kind == Kind::MiniCpm) { for r in &l { assert!(o.id == "minicpm-8bit" && r.path.contains("Q4_K") || o.take.iter().any(|k| fits(k.what, &r.path)), "{} {}", o.id, r.path); } }
+    }
     #[test] fn offers_are_the_known_models() {
         for o in &OFFERS {
             assert_eq!(o.take[0].role, Role::Model);
@@ -566,6 +591,7 @@ mod tests {
         assert_eq!(fit(Kind::DeepSeek, g(311.8), g(7.9), 24.0, 94.0).0, Level::Slow);
         assert_eq!(fit(Kind::FlashNext, g(103.7), g(2.6), 24.0, 94.0).0, Level::Good);
         assert_eq!(fit(Kind::FlashNext, g(178.4), g(2.6), 24.0, 94.0).0, Level::Slow);
+        assert_eq!([(24.0, 64.0), (16.0, 64.0), (24.0, 16.0)].map(|(c, r)| fit(Kind::MiniCpm, g(19.7), 0, c, r).0), [Level::Good, Level::Slow, Level::No]);
         assert_eq!(fit(Kind::Qwen4, g(33.7), 0, 0.0, 64.0).0, Level::Unknown);
     }
 }

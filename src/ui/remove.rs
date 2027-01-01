@@ -19,12 +19,14 @@ pub fn look(f: &Found, all: &[Found], roots: &[PathBuf]) -> Look {
     if own(dir) { dirs.push(dir); }
     if let Some(up) = dir.parent().filter(|u| own(dir) && own(u)) { dirs.push(up); }
     let mut helpers: Vec<(PathBuf, u64)> = vec![];
+    let mini = f.verdict.kind == models::Kind::MiniCpm;
     for d in &dirs {
-        for d in [d.to_path_buf(), d.join("engram"), d.join("ngram")] {
+        let own = crate::minicpm::HELPERS.iter().filter(|_| mini).map(|h| d.join(h));
+        for d in [d.to_path_buf(), d.join("engram"), d.join("ngram")].into_iter().chain(own) {
             for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 let l = n.to_lowercase();
-                if !(l.ends_with(".gguf") && (gguf::is_companion(&n) || gguf::is_table_name(&n)) || l.ends_with(".gguf_file") && gguf::is_table_name(&n)) { continue; }
+                if !(l.ends_with(".gguf") && (gguf::is_companion(&n) || gguf::is_table_name(&n) || mini && crate::minicpm::is_helper(&e.path().to_string_lossy())) || l.ends_with(".gguf_file") && gguf::is_table_name(&n)) { continue; }
                 if let Ok(m) = std::fs::metadata(e.path()) { if m.is_file() && !files.iter().chain(&helpers).any(|x| x.0 == e.path()) { helpers.push((e.path(), m.len())); } }
             }
         }
@@ -86,7 +88,7 @@ mod tests {
     }
     fn put(p: PathBuf) -> PathBuf { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, b"1234").unwrap(); p }
     fn model(kind: Kind, parts: &[&PathBuf]) -> Found {
-        Found { id: models::id(parts[0]), file: parts[0].clone(), parts: parts.iter().map(|p| (p.to_path_buf(), 4)).collect(), name: "m".into(), title: "m".into(), quant: String::new(), bits: None, bytes: 4, known: None, pictures: false, verdict: Verdict { kind, ok: true, why: String::new(), detail: String::new() } }
+        Found { id: models::id(parts[0]), file: parts[0].clone(), parts: parts.iter().map(|p| (p.to_path_buf(), 4)).collect(), name: "m".into(), title: "m".into(), quant: String::new(), bits: None, bytes: 4, known: None, pictures: false, live: false, verdict: Verdict { kind, ok: true, why: String::new(), detail: String::new() } }
     }
     fn names(l: &Look) -> Vec<String> { l.files.iter().map(|f| name(&f.0)).collect() }
 
@@ -118,6 +120,21 @@ mod tests {
         assert_eq!(names(&look(&g, &[g.clone(), model(Kind::Qwen4, &[&far])], &[d.clone()])).len(), 1);
         assert_eq!(names(&look(&g, &[g.clone(), model(Kind::Muse, &[&far])], &[d.clone()])).len(), 2);
         assert_eq!(names(&look(&g, &[g.clone(), model(Kind::Muse, &[&a])], &[d.clone()])).len(), 1);
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+    }
+    #[test] fn ears_and_voice_go_with_the_last_one() {
+        let d = place("mini");
+        let m = d.join("MiniCPM-o-5_5-gguf");
+        let (a, b) = (put(m.join("MiniCPM-o-5_5-Q4_K_M.gguf")), put(m.join("MiniCPM-o-5_5-Q8_0.gguf")));
+        for h in ["vision/MiniCPM-o-5_5-vision-F16.gguf", "audio/MiniCPM-o-5_5-audio-F16.gguf", "tts/MiniCPM-o-5_5-tts-F16.gguf", "token2wav-gguf/encoder.gguf"] { put(m.join(h)); }
+        let (f, g) = (model(Kind::MiniCpm, &[&a]), model(Kind::MiniCpm, &[&b]));
+        let l = look(&f, &[f.clone(), g.clone()], &[d.clone()]);
+        assert_eq!((names(&l).len(), l.stays.len()), (1, 4));
+        l.delete(&[d.clone()]).unwrap();
+        let l = look(&g, &[g.clone()], &[d.clone()]);
+        assert_eq!((names(&l).len(), l.stays.len()), (5, 0));
+        l.delete(&[d.clone()]).unwrap();
+        assert!(d.is_dir() && !m.exists());
         let _ = std::fs::remove_dir_all(d.parent().unwrap());
     }
     #[test] fn the_folder_of_all_models_is_nobodys() {

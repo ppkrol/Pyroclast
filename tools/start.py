@@ -18,8 +18,9 @@ EXE, LOGS, PORT = os.path.join(ROOT, "target", "release", "pyroclast"), os.path.
 MODELS = {"nemochonk": "NemoChonk Nano 95B MXFP4_MOE", "qwen4": "Qwen4 35B-A3B UD-Q8_K_XL", "qwen4-4bit": "Qwen4 35B-A3B UD-Q4_K_XL", "qwen4-3bit": "Qwen4 35B-A3B UD-Q3_K_XL", "qwen4-unbound": "Qwen4 35B-A3B Unbound v2.0 Q4_K_M-Paired",
           "muse": "Muse Glimmer 1.5 30B Q4_K_M", "muse-int4": "Muse Glimmer 1.5 30B INT4", "muse-3bit": "Muse Glimmer 1.5 30B GSQ-RCO IQ3_XXS",
           "flash-next": "Qwen3.8-Flash-Next UD-Q4_K_XL", "deepseek": "DeepSeek V4.1 Flash 1214 GSQ-RCO IQ2_XXS",
-          "gemma-31b-qat": "Gemma 4 31B QAT UD-Q4_K_XL", "gemma-31b": "Gemma 4 31B Q4_K_S", "gemma-26b-qat": "Gemma 4 26B-A4B QAT UD-Q4_K_XL", "gemma-26b": "Gemma 4 26B-A4B UD-Q4_K_M", "gemma-26b-8bit": "Gemma 4 26B-A4B UD-Q8_K_XL"}
-KNOWN = ("ctx", "kv-spill", "kv-window", "kv", "reserve", "card", "ram", "table", "ssd", "learn", "park", "eyes", "draft", "guess", "swaps", "belt", "chunk", "prefill-cpu-cost", "threads", "slots", "turns", "keep-chats", "lan", "picture-tokens", "temp", "top-p")
+          "gemma-31b-qat": "Gemma 4 31B QAT UD-Q4_K_XL", "gemma-31b": "Gemma 4 31B Q4_K_S", "gemma-26b-qat": "Gemma 4 26B-A4B QAT UD-Q4_K_XL", "gemma-26b": "Gemma 4 26B-A4B UD-Q4_K_M", "gemma-26b-8bit": "Gemma 4 26B-A4B UD-Q8_K_XL",
+          "minicpm": "MiniCPM-o 5.5 Q4_K_M", "minicpm-8bit": "MiniCPM-o 5.5 Q8_0"}
+KNOWN = ("ctx", "kv-spill", "kv-window", "kv", "reserve", "card", "ram", "table", "ssd", "learn", "park", "eyes", "draft", "guess", "swaps", "belt", "chunk", "prefill-cpu-cost", "threads", "slots", "turns", "keep-chats", "lan", "picture-tokens", "temp", "top-p", "voice")
 # The options that may come from settings.json are those above. The command line is not limited to them.
 # A restart may come from another terminal, which may not have these. So they are kept from the start before.
 KEPT = re.compile(r"(PYROCLAST_(?!PAGE)|HSA_|HIP_|ROCR_|GPU_|AMD_)\w+|LD_LIBRARY_PATH|PYTHONPATH")

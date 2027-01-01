@@ -82,6 +82,7 @@ pub fn run(a: &crate::Args) -> Result<(), String> {
         }
         Err(e) => return Err(format!("port {port}: {e}\nAnother program uses it. Choose another one with --port N")),
     };
+    PAGE.store(port, SeqCst);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.ancestors().find(|d| d.join("pyroclast.ps1").is_file() || d.join("pyroclast.sh").is_file()).or(exe.parent()).unwrap_or(&exe).to_path_buf();
     let (kept, link) = (Kept::load(&root), connect::Link::load(&root));
@@ -226,9 +227,12 @@ fn allowed(q: &Request, port: u16) -> Result<(), &'static str> {
     }
 }
 
-const NOBODY_ELSE: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nCache-Control: no-store\r\n";
+/// A live conversation is a WebSocket to this very server. Not every browser takes `'self'` for that, so its address stands there, too.
+static PAGE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+fn nobody_else() -> String { let p = PAGE.load(SeqCst); NOBODY_ELSE.replace("{LIVE}", &format!(" ws://127.0.0.1:{p} ws://localhost:{p}")) }
+const NOBODY_ELSE: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'{LIVE}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\nCache-Control: no-store\r\n";
 fn reply(s: &mut TcpStream, code: u16, kind: &str, body: &str, keep: bool) -> std::io::Result<()> {
-    s.write_all(format!("HTTP/1.1 {code} {}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\n{NOBODY_ELSE}Connection: {}\r\n\r\n{body}", reason(code), body.len(), if keep { "keep-alive" } else { "close" }).as_bytes())
+    s.write_all(format!("HTTP/1.1 {code} {}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\n{}Connection: {}\r\n\r\n{body}", reason(code), body.len(), nobody_else(), if keep { "keep-alive" } else { "close" }).as_bytes())
 }
 /// The engine inherits the connections that are open when it starts (on Windows), so closing ours would not end them: the page would wait
 /// for the end of an answer for ever. Hence the shutdown.
@@ -251,6 +255,8 @@ fn requests(mut s: TcpStream, ui: &Arc<Ui>) -> std::io::Result<()> {
             "/ui.css" => Some(("text/css", include_str!("page/ui.css"))),
             "/ui.js" => Some(("text/javascript", include_str!("page/ui.js"))),
             "/get.js" => Some(("text/javascript", include_str!("page/get.js"))),
+            "/live.js" => Some(("text/javascript", include_str!("page/live.js"))),
+            "/mic.js" => Some(("text/javascript", include_str!("page/mic.js"))),
             "/chat.js" => Some(("text/javascript", include_str!("page/chat.js"))),
             "/icon.svg" => Some(("image/svg+xml", include_str!("page/icon.svg"))),
             "/makers/deepseek.svg" => Some(("image/svg+xml", include_str!("../../docs/img/makers/deepseek.svg"))),
@@ -263,6 +269,10 @@ fn requests(mut s: TcpStream, ui: &Arc<Ui>) -> std::io::Result<()> {
         match (rq.method.as_str(), file) {
             ("GET", Some((kind, text))) => reply(&mut s, 200, kind, text, rq.keep)?,
             ("POST", _) if rq.path == "/api/chat" => return relay(&mut s, &rq.body, ui.engine[0]),
+            ("GET", _) if rq.path == "/api/live" => return match may_talk(&rq) {
+                Ok(key) => converse(&mut s, &mut r, key, ui.engine[0]),
+                Err(why) => reply(&mut s, 403, "text/plain", why, false),
+            },
             (m, _) => {
                 let (code, body) = match answer(ui, m, &rq.path, &rq.body) { None => (404, "{\"error\":\"not found\"}".to_string()), Some(Ok(b)) => (200, b), Some(Err(e)) => (400, format!("{{\"error\":{}}}", q(&e))) };
                 reply(&mut s, code, "application/json", &body, rq.keep)?
@@ -364,6 +374,49 @@ fn relay(s: &mut TcpStream, body: &[u8], port: u16) -> std::io::Result<()> {
     }
 }
 
+/// A WebSocket begins with a GET, but it starts something: so here the page has to say who it is, which a browser always does. `allowed` has
+/// seen before that the answer is right.
+fn may_talk(q: &Request) -> Result<&str, &'static str> {
+    if q.origin.is_none() { return Err("only Pyroclast's own page may do this"); }
+    q.upgrade.as_deref().filter(|k| k.len() == 24 && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))).ok_or("this is a WebSocket")
+}
+/// Hands a live conversation to the engine's /v1/realtime and back, as it comes. If one side ends, so does the other. A browser does not tell
+/// its page why a WebSocket was refused, so a refusal goes there as the conversation's first and last message.
+fn converse(s: &mut TcpStream, r: &mut BufReader<TcpStream>, key: &str, port: u16) -> std::io::Result<()> {
+    use crate::socket;
+    let refuse = |s: &mut TcpStream, why: &str| {
+        s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", socket::accept(key)).as_bytes())?;
+        socket::text(s, &format!("{{\"type\":\"session.closed\",\"reason\":\"refused\",\"diagnostic\":{{\"message\":{}}}}}", q(why)))?;
+        socket::close(s, 1000)
+    };
+    let Some(mut e) = watch::connect(port) else { return refuse(s, "No model is running.") };
+    e.set_nodelay(true)?;
+    for t in [&*s, &e] { t.set_read_timeout(Some(SILENT))?; t.set_write_timeout(Some(SILENT))?; }
+    e.write_all(format!("GET /v1/realtime HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").as_bytes())?;
+    let mut from = BufReader::new(e.try_clone()?);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") { if head.len() > 16 << 10 || std::io::BufRead::read_line(&mut from.by_ref().take(4 << 10), &mut head)? == 0 { return refuse(s, "The model did not answer."); } }
+    if !head.starts_with("HTTP/1.1 101 ") {
+        let mut b = String::new();
+        let _ = from.take(64 << 10).read_to_string(&mut b);
+        let why = J::parse(&b).ok().and_then(|j| j.get("error").and_then(|e| e.get("message").or(Some(e))).and_then(J::str).map(str::to_string));
+        return refuse(s, &why.unwrap_or("The model refused.".into()));
+    }
+    s.write_all(head.as_bytes())?;
+    let mut back = s.try_clone()?;
+    std::thread::scope(|t| {
+        t.spawn(|| { let _ = std::io::copy(&mut from, &mut back); let _ = back.shutdown(std::net::Shutdown::Write); });
+        let _ = std::io::copy(r, &mut e);
+        let _ = e.shutdown(std::net::Shutdown::Write);
+        // what the page has sent meanwhile is read, or Windows would throw away the engine's last words on their way there
+        let (since, _) = (Instant::now(), r.get_ref().set_read_timeout(Some(Duration::from_millis(500))));
+        while since.elapsed() < Duration::from_secs(2) && matches!(r.read(&mut [0; 16 << 10]), Ok(1..)) {}
+    });
+    Ok(())
+}
+/// In a live conversation both sides say something all the time. Who is silent for so long has gone.
+const SILENT: Duration = Duration::from_secs(40);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,10 +432,74 @@ mod tests {
         }
         assert!(!ask("OPTIONS", "127.0.0.1:8090", None));
     }
+    /// The page over there and the engine here, both made by hand.
+    #[test] fn hands_a_live_conversation_on() {
+        use crate::socket::{self, Message, Reader};
+        const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+        let pair = || { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let c = TcpStream::connect(l.local_addr().unwrap()).unwrap(); c.set_read_timeout(Some(Duration::from_secs(10))).unwrap(); (c, l.accept().unwrap().0) };
+        let talk = |port: u16| { let (c, mut s) = pair(); (c, std::thread::spawn(move || { let mut r = BufReader::new(s.try_clone().unwrap()); let _ = converse(&mut s, &mut r, KEY, port); })) };
+        let head = |r: &mut BufReader<TcpStream>| { let mut h = String::new(); while !h.ends_with("\r\n\r\n") { assert!(std::io::BufRead::read_line(r, &mut h).unwrap() > 0); } h };
+        // what a server says is not masked
+        let said = |r: &mut BufReader<TcpStream>| -> Option<String> {
+            let mut h = [0u8; 2];
+            r.read_exact(&mut h).ok().filter(|_| h[0] == 0x81)?;
+            let n = match h[1] { 126 => { let mut b = [0; 2]; r.read_exact(&mut b).ok()?; u16::from_be_bytes(b) as u64 } 127 => { let mut b = [0; 8]; r.read_exact(&mut b).ok()?; u64::from_be_bytes(b) } n => n as u64 };
+            let mut s = String::new();
+            r.take(n).read_to_string(&mut s).ok().map(|_| s)
+        };
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        // an engine that takes the call, repeats the first message and hangs up after the second
+        let engine = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let q = read_request(&mut r).unwrap().ok().unwrap();
+            assert!((q.path.as_str(), q.upgrade.as_deref(), &q.origin) == ("/v1/realtime", Some(KEY), &None));
+            s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {}\r\n\r\n", socket::accept(KEY)).as_bytes()).unwrap();
+            let mut w = Reader::new(r, 1 << 20);
+            let Ok(Ok(Message::Text(t))) = w.next() else { panic!() };
+            socket::text(&mut s, &t).unwrap();
+            let _ = w.next();
+            drop(s);
+            // and one that refuses
+            let (mut s, _) = l.accept().unwrap();
+            let _ = read_request(&mut BufReader::new(s.try_clone().unwrap())).unwrap();
+            let b = r#"{"error":{"message":"another live conversation is going on"}}"#;
+            s.write_all(format!("HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()).unwrap();
+        });
+        let (mut c, t) = talk(port);
+        let long = "a".repeat(100_000);
+        c.write_all(&socket::masked(0x81, long.as_bytes())).unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        assert!(head(&mut r).starts_with("HTTP/1.1 101 "));
+        assert_eq!(said(&mut r), Some(long));
+        c.write_all(&socket::masked(0x81, b"bye")).unwrap();
+        assert_eq!(said(&mut r), None); // the engine has gone, so has this
+        drop((r, c));
+        t.join().unwrap();
+        for (port, why) in [(port, "another live"), (1, "No model")] {
+            let (c, t) = talk(port);
+            let mut r = BufReader::new(c);
+            assert!(head(&mut r).contains(&socket::accept(KEY)));
+            assert!(said(&mut r).is_some_and(|x| x.contains("session.closed") && x.contains(why)), "{why}");
+            drop(r);
+            t.join().unwrap();
+        }
+        engine.join().unwrap();
+    }
+    #[test] fn only_the_page_may_talk() {
+        let q = |origin: Option<&str>, key: Option<&str>| Request { method: "GET".into(), path: "/api/live".into(), query: String::new(), origin: origin.map(|o| o.into()), host: "127.0.0.1:8090".into(), upgrade: key.map(|k| k.into()), keep: true, body: vec![] };
+        let (own, key) = (Some("http://127.0.0.1:8090"), Some("dGhlIHNhbXBsZSBub25jZQ=="));
+        assert!(may_talk(&q(own, key)).is_ok());
+        for (o, k) in [(None, key), (own, None), (own, Some("")), (own, Some("dGhlIHNhbXBsZSBub25jZQ==\r\nX: y"))] { assert!(may_talk(&q(o, k)).is_err(), "{o:?} {k:?}"); }
+        for o in ["http://evil.example", "null", "http://127.0.0.1:8091", "http://localhost:8090"] { assert!(allowed(&q(Some(o), key), 8090).is_err(), "{o}"); }
+        PAGE.store(8090, SeqCst);
+        assert!(nobody_else().contains("connect-src 'self' ws://127.0.0.1:8090 ws://localhost:8090; base-uri") && !nobody_else().contains("blob:") && !nobody_else().contains('{'));
+    }
     #[test] fn starts_only_what_was_found() {
         let (tx, _rx) = channel();
         let verdict = models::Verdict { kind: models::Kind::Muse, ok: false, why: "no".into(), detail: String::new() };
-        let one = models::Found { id: "00ff".into(), file: "m.gguf".into(), parts: vec![("m.gguf".into(), 1)], name: "m".into(), title: "m".into(), quant: String::new(), bits: None, bytes: 1, known: None, pictures: false, verdict };
+        let one = models::Found { id: "00ff".into(), file: "m.gguf".into(), parts: vec![("m.gguf".into(), 1)], name: "m".into(), title: "m".into(), quant: String::new(), bits: None, bytes: 1, known: None, pictures: false, live: false, verdict };
         let root = std::env::temp_dir().join(format!("pyroclast-ui-{}-none", std::process::id()));
         let ui = Arc::new(Ui { port: 1, engine: vec![1], root, extra: None, card: None, keeper: Mutex::new(tx), own: Mutex::default(), seen: Mutex::default(), scan: Mutex::new(Scan { list: vec![one], ..Scan::default() }), kept: Mutex::default(), asked: Mutex::default(), connections: AtomicUsize::new(0), hub: Default::default(), jobs: Default::default(), link: Mutex::default() });
         let start = |b: &str| answer(&ui, "POST", "/api/start", b.as_bytes()).unwrap().unwrap_err();

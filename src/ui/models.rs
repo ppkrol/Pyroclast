@@ -5,17 +5,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The names --model knows and what the page calls them.
-const KNOWN: [(&str, &str); 16] = [("nemochonk", "NemoChonk Nano 95B"), ("qwen4", "Qwen4 35B-A3B, 8-bit"), ("qwen4-4bit", "Qwen4 35B-A3B, 4-bit"), ("qwen4-3bit", "Qwen4 35B-A3B, 3-bit"), ("qwen4-unbound", "Qwen4 35B-A3B Unbound"),
+const KNOWN: [(&str, &str); 18] = [("nemochonk", "NemoChonk Nano 95B"), ("qwen4", "Qwen4 35B-A3B, 8-bit"), ("qwen4-4bit", "Qwen4 35B-A3B, 4-bit"), ("qwen4-3bit", "Qwen4 35B-A3B, 3-bit"), ("qwen4-unbound", "Qwen4 35B-A3B Unbound"),
         ("muse", "Muse Glimmer 1.5 30B"), ("muse-int4", "Muse Glimmer 1.5 30B, INT4"), ("muse-3bit", "Muse Glimmer 1.5 30B, 3-bit"), ("muse-ora", "Muse Glimmer 1.5 30B, Ora 3.1 bpw"), ("flash-next", "Qwen3.8-Flash-Next"), ("deepseek", "DeepSeek V4.1 Flash"),
-        ("gemma-26b-qat", "Gemma 4 26B-A4B, 4-bit QAT"), ("gemma-26b", "Gemma 4 26B-A4B, 4-bit"), ("gemma-26b-8bit", "Gemma 4 26B-A4B, 8-bit"), ("gemma-31b-qat", "Gemma 4 31B, 4-bit QAT"), ("gemma-31b", "Gemma 4 31B")];
+        ("gemma-26b-qat", "Gemma 4 26B-A4B, 4-bit QAT"), ("gemma-26b", "Gemma 4 26B-A4B, 4-bit"), ("gemma-26b-8bit", "Gemma 4 26B-A4B, 8-bit"), ("gemma-31b-qat", "Gemma 4 31B, 4-bit QAT"), ("gemma-31b", "Gemma 4 31B"),
+        ("minicpm", "MiniCPM-o 5.5, 4-bit"), ("minicpm-8bit", "MiniCPM-o 5.5, 8-bit")];
 
 /// The models Pyroclast has GPU code for, and anything else. The order is that of the page.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Kind { NemoChonk, Qwen4, Muse, Gemma26, Gemma31, FlashNext, DeepSeek, Other }
+pub enum Kind { NemoChonk, Qwen4, Muse, Gemma26, Gemma31, FlashNext, DeepSeek, MiniCpm, Other }
 impl Kind {
-    pub fn name(self) -> &'static str { match self { Kind::NemoChonk => "NemoChonk Nano 95B", Kind::Qwen4 => "Qwen4 35B-A3B", Kind::Muse => "Muse Glimmer 1.5 30B", Kind::FlashNext => "Qwen3.8-Flash-Next", Kind::DeepSeek => "DeepSeek V4.1 Flash", Kind::Gemma26 => "Gemma 4 26B-A4B", Kind::Gemma31 => "Gemma 4 31B", Kind::Other => "Other files" } }
+    pub fn name(self) -> &'static str { match self { Kind::NemoChonk => "NemoChonk Nano 95B", Kind::Qwen4 => "Qwen4 35B-A3B", Kind::Muse => "Muse Glimmer 1.5 30B", Kind::FlashNext => "Qwen3.8-Flash-Next", Kind::DeepSeek => "DeepSeek V4.1 Flash", Kind::Gemma26 => "Gemma 4 26B-A4B", Kind::Gemma31 => "Gemma 4 31B", Kind::MiniCpm => "MiniCPM-o 5.5", Kind::Other => "Other files" } }
     /// Whose settings these are (`who` in settings.rs). There are none for other files.
-    pub fn who(self) -> char { match self { Kind::NemoChonk => 'n', Kind::Qwen4 => 'q', Kind::Muse => 'm', Kind::FlashNext => 'f', Kind::DeepSeek => 'd', Kind::Gemma26 => 'x', Kind::Gemma31 => 'g', Kind::Other => '-' } }
+    pub fn who(self) -> char { match self { Kind::NemoChonk => 'n', Kind::Qwen4 => 'q', Kind::Muse => 'm', Kind::FlashNext => 'f', Kind::DeepSeek => 'd', Kind::Gemma26 => 'x', Kind::Gemma31 => 'g', Kind::MiniCpm => 'c', Kind::Other => '-' } }
 }
 
 /// Whether Pyroclast can run a file. `why`: what is in the way, in plain words; `detail`: the same for those who know the formats.
@@ -35,7 +36,8 @@ pub struct Found {
     pub title: String, pub quant: String, pub bits: Option<u32>, pub bytes: u64,
     /// The name after --model, if it is the file behind one of those.
     pub known: Option<&'static str>,
-    pub pictures: bool, pub verdict: Verdict,
+    pub pictures: bool, /// It hears and speaks: what it takes for a live conversation is there.
+    pub live: bool, pub verdict: Verdict,
 }
 impl Found {
     /// What stands for this model in settings.json.
@@ -46,9 +48,9 @@ impl Found {
         let v = &self.verdict;
         let (level, say) = if v.ok { super::hub::fit(v.kind, self.bytes, 0, card, ram) } else { (super::hub::Level::Unknown, String::new()) };
         let chosen: Vec<String> = chosen.iter().map(|(k, v)| format!("{}:{}", q(k), q(v))).collect();
-        format!("{{\"id\":{},\"name\":{},\"title\":{},\"quant\":{},\"bits\":{},\"bytes\":{},\"where\":{},\"group\":{},\"who\":\"{}\",\"known\":{},\"pictures\":{},\"ok\":{},\"why\":{},\"detail\":{},\"fit\":\"{}\",\"say\":{},\"chosen\":{{{}}},\"wrote\":{}}}",
+        format!("{{\"id\":{},\"name\":{},\"title\":{},\"quant\":{},\"bits\":{},\"bytes\":{},\"where\":{},\"group\":{},\"who\":\"{}\",\"known\":{},\"pictures\":{},\"live\":{},\"ok\":{},\"why\":{},\"detail\":{},\"fit\":\"{}\",\"say\":{},\"chosen\":{{{}}},\"wrote\":{}}}",
             q(&self.id), q(&self.name), q(&self.title), q(&self.quant), self.bits.map_or("null".into(), |b| b.to_string()), self.bytes, q(&self.file.parent().unwrap_or(&self.file).to_string_lossy()), q(v.kind.name()), v.kind.who(),
-            self.known.map_or("null".into(), q), self.pictures, v.ok, q(&v.why), q(&v.detail), super::hub::word(level), q(&say), chosen.join(","), wrote.map_or("null".into(), |w| format!("{w:.1}")))
+            self.known.map_or("null".into(), q), self.pictures, self.live, v.ok, q(&v.why), q(&v.detail), super::hub::word(level), q(&say), chosen.join(","), wrote.map_or("null".into(), |w| format!("{w:.1}")))
     }
 }
 
@@ -103,8 +105,8 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
     let mut groups: BTreeMap<(PathBuf, String, usize), Vec<(usize, PathBuf, u64)>> = BTreeMap::new();
     for (p, bytes) in all {
         let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // helpers of a model that lie beside it: draft models, picture readers, word tables
-        if gguf::is_companion(&n) || gguf::is_table_name(&n) { continue; }
+        // helpers of a model that lie beside it: draft models, picture readers, word tables, ears and voices
+        if gguf::is_companion(&n) || gguf::is_table_name(&n) || crate::minicpm::is_helper(&p.to_string_lossy()) { continue; }
         let (name, i, of) = part(&n);
         groups.entry((p.parent().unwrap_or(Path::new("")).into(), name.into(), of)).or_default().push((i, p.clone(), bytes));
     }
@@ -120,10 +122,12 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
         let far: Vec<usize> = gguf::elsewhere(&parts.iter().map(|p| p.1.clone()).collect::<Vec<_>>()).iter().map(|p| part(&p.file_name().unwrap_or_default().to_string_lossy()).1).collect();
         let missing: Vec<usize> = (1..=of).filter(|i| !parts.iter().any(|p| p.0 == *i) && !far.contains(i)).collect();
         let verdict = with_parts(check(&file), &missing, of);
-        let mut f = Found { id: id(&file), known: None, title: base, quant, bits, bytes: parts.iter().map(|p| p.2).sum(), parts: parts.into_iter().map(|p| (p.1, p.2)).collect(), pictures: false, verdict, file, name };
+        let mut f = Found { id: id(&file), known: None, title: base, quant, bits, bytes: parts.iter().map(|p| p.2).sum(), parts: parts.into_iter().map(|p| (p.1, p.2)).collect(), pictures: false, live: false, verdict, file, name };
         if f.verdict.ok {
             if let Some((k, title)) = short { f.known = Some(k); f.title = title.split(", ").next().unwrap_or(title).into(); }
-            f.pictures = args(&f.model()).and_then(|a| crate::eyes_file(&a)).is_some();
+            let a = args(&f.model());
+            f.pictures = a.as_ref().and_then(crate::eyes_file).is_some();
+            f.live = f.verdict.kind == Kind::MiniCpm && a.is_some_and(|a| crate::ears_file(&a).is_some() && crate::voice_files(&a).is_ok());
         }
         f
     }).collect();
@@ -196,7 +200,14 @@ pub fn judge(mut g: Gguf) -> Verdict {
             else if Dense::known(&g) { (Kind::Gemma31, Dense::fits(&g)) }
             else { return no(Kind::Other, "It is a Gemma 4 of another size. Pyroclast's GPU code is made for the 31B and the 26B-A4B alone.", format!("architecture {arch}, embedding_length {:?}, block_count {:?}", g.int("gemma4.embedding_length"), g.int("gemma4.block_count"))); }
         }
-        _ => return no(Kind::Other, "Pyroclast has no GPU code for this kind of model. It runs NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer 1.5 30B, Gemma 4 31B and 26B-A4B, Qwen3.8-Flash-Next and DeepSeek V4.1 Flash.", format!("architecture {arch}")),
+        "qwen35moe" => {
+            // other models have this architecture and even these sizes, but not this number of words
+            use crate::minicpm::model::*;
+            if !(has(&g, "embedding_length", H) && has(&g, "expert_count", EXPERTS) && has(&g, "block_count", BLOCKS)) || g.tensors.get("token_embd.weight").is_none_or(|t| t.dims != [H, VOCAB]) { return no(Kind::Other, "It is built like MiniCPM-o 5.5 but is another model, and Pyroclast's GPU code is made for that one alone.", format!("architecture {arch}")); }
+            // the authors' files for llama.cpp-omni
+            (Kind::MiniCpm, Model::fits(&g).map_err(|e| if e.contains("no tensor") { format!("the experts are laid out for another program, as in the files whose names begin with LCO: {e}").replace("no tensor", "without") } else { e }))
+        }
+        _ => return no(Kind::Other, "Pyroclast has no GPU code for this kind of model. It runs NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer 1.5 30B, Gemma 4 31B and 26B-A4B, Qwen3.8-Flash-Next, DeepSeek V4.1 Flash and MiniCPM-o 5.5.", format!("architecture {arch}")),
     };
     if let Err(detail) = formats {
         if detail.contains("no tensor") { return no(kind, "It is not a whole model: something that belongs to one is missing.", detail); }

@@ -98,7 +98,8 @@ fn mark(k: &mut Marks, now: f64, tokens: f64) { if k.back().is_some_and(|b| b.1 
 /// What is known about the engine on our port. `name` and `last` stay when it has gone.
 #[derive(Default)]
 pub struct Seen {
-    pub up: bool, pub ready: bool, pub name: String, version: String, sees: bool, ctx: usize, fit: usize, experts: usize,
+    pub up: bool, pub ready: bool, pub name: String, version: String, sees: bool, /// MiniCPM-o: it hears recordings, and its voice is loaded
+    hears: bool, speaks: bool, ctx: usize, fit: usize, experts: usize,
     doing: &'static str, began: Option<Instant>, first: f64, total: f64, active: usize, queued: usize, slots: usize, agents: Vec<Agent>,
     prompt: Option<[f64; 4]>, // of the one being read: tokens known, all, known from before, milliseconds so far
     marks: Marks, paces: HashMap<usize, Marks>, raw: Option<J>, last: Speeds, chat: usize,
@@ -144,7 +145,9 @@ impl Seen {
         let s = |k: &str| h.get(k).and_then(J::str).unwrap_or("").to_string();
         self.up = true;
         self.ready = s("status") == "ok";
-        (self.version, self.sees, self.ctx, self.fit, self.experts) = (s("version"), h.get("vision").is_some_and(J::is_true), n("max_ctx"), n("vram_experts"), n("total_experts"));
+        let has = |k: &str| h.get(k).is_some_and(J::is_true);
+        (self.hears, self.speaks) = (has("audio"), has("speech"));
+        (self.version, self.sees, self.ctx, self.fit, self.experts) = (s("version"), has("vision"), n("max_ctx"), n("vram_experts"), n("total_experts"));
         (self.lan, self.lan_control) = (h.get("lan").is_some_and(J::is_true), h.get("lan_control").is_some_and(J::is_true));
     }
     /// Takes /stats. Whether there are new last speeds.
@@ -320,7 +323,7 @@ pub fn state(ui: &Ui) -> String {
     let mut o = format!("{{\"ui\":\"pyroclast\",\"version\":{},\"port\":{},\"lan\":{},\"lan_control\":{},\"engine\":\"{engine}\",\"own\":{},\"id\":{},\"name\":{},", q(crate::VERSION), ui.engine[0], if live { s.lan } else { false }, if live { s.lan_control } else { false }, ours || s.theirs().is_some(), q(&id), q(&name));
     o += &format!("\"since\":{},\"stage\":{},\"why\":{},\"note\":{},\"log\":[{}],", if ours { secs(Some(own.since)) } else { "null".into() }, if engine == "loading" { q(stage) } else { "null".into() },
         q(if crashed { &own.why } else { "" }), q(if ours || crashed { &own.note } else { "" }), if crashed { lines(keeper::last_words(&ui.root)) } else { String::new() });
-    o += &format!("\"engine_version\":{},\"pictures\":{},\"ctx\":{},\"fit\":{},\"experts\":{},", q(if live { &s.version } else { "" }), live && s.sees, if live { some(s.ctx) } else { "null".into() }, s.fit, s.experts);
+    o += &format!("\"engine_version\":{},\"pictures\":{},\"hears\":{},\"speaks\":{},\"ctx\":{},\"fit\":{},\"experts\":{},", q(if live { &s.version } else { "" }), live && s.sees, live && s.hears, live && s.speaks, if live { some(s.ctx) } else { "null".into() }, s.fit, s.experts);
     o += &format!("\"doing\":\"{doing}\",\"busy\":{},\"speed\":{:.1},\"tokens\":{},\"active\":{},\"queued\":{},\"slots\":{},\"agents\":[{}],\"prompt\":{},\"chat\":{},", if doing == "idle" { "null".into() } else { secs(s.began) }, if doing == "writing" { steady(&s.marks).unwrap_or(0.0) } else { 0.0 }, (s.total - s.first).max(0.0), s.active, s.queued, s.slots.max(1), if live { agents.join(",") } else { String::new() }, s.prompt.filter(|_| live).map_or("null".into(), |p| format!("[{},{},{},{:.2}]", p[0], p[1], p[2], p[3] / 1000.0)), if live { some(s.chat) } else { "null".into() });
     o += &format!("\"learnt\":{},", s.learnt.as_ref().filter(|_| live).map_or("null".into(), Learnt::json));
     o += &format!("\"last\":{},\"ram\":{},", s.last.json(), s.pc.ram.map_or("null".into(), |r| format!("[{},{}]", r.1.saturating_sub(r.0), r.1)));
@@ -361,8 +364,8 @@ mod tests {
         let mut s = Seen::default();
         s.health(&J::parse(r#"{"status":"loading","engine":"pyroclast","version":"1","model":"M","vision":false,"max_ctx":0}"#).unwrap());
         assert!(s.up && !s.ready);
-        s.health(&J::parse(r#"{"status":"ok","version":"1","vision":true,"max_ctx":65536,"vram_experts":3,"total_experts":9}"#).unwrap());
-        assert!(s.ready && s.sees && s.ctx == 65536 && s.experts == 9);
+        s.health(&J::parse(r#"{"status":"ok","version":"1","vision":true,"audio":true,"speech":false,"max_ctx":65536,"vram_experts":3,"total_experts":9}"#).unwrap());
+        assert!(s.ready && s.sees && s.hears && !s.speaks && s.ctx == 65536 && s.experts == 9);
         let at = |now: f64, total: u32, decoding: u32, last: &str| J::parse(&format!(r#"{{"active":1,"decoding":{decoding},"slots":2,"queued":0,"agents":[{{"slot":1,"state":"writing","prompt":10,"read":10,"written":{total}}}],"tokens_total":{total},"last":{last},"now":{now}}}"#)).unwrap();
         assert!(!s.stats(&at(100.0, 0, 0, "null")));
         assert_eq!(s.doing, "reading");

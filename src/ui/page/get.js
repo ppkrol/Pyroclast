@@ -103,7 +103,7 @@ const MAKERS = { "flash-next": "qwen", qwen4: "qwen", muse: "meta", "gemma-26b":
 function offerFamily(o) {
   const s = `${o.id || ""} ${o.title || ""} ${o.project || ""}`.toLowerCase().replaceAll("flash next", "flash-next");
   if (s.includes("gemma")) return s.includes("26b") ? "gemma-26b" : s.includes("31b") ? "gemma-31b" : "gemma";
-  return ["flash-next", "nemochonk", "deepseek", "muse", "mistral"].find(f => s.includes(f)) || (s.includes("qwen") ? "qwen4" : "");
+  return ["minicpm", "flash-next", "nemochonk", "deepseek", "muse", "mistral"].find(f => s.includes(f)) || (s.includes("qwen") ? "qwen4" : "");
 }
 function familyIcon(family, name) {
   const wrap = el("span", "offer-icon"), maker = MAKERS[family];
