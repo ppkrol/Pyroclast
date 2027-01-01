@@ -23,7 +23,7 @@ This text is guessed ahead, so the speeds of writing are high.
 
 | | Experts in VRAM at the start | Reading | Writing |
 | --- | ---: | ---: | ---: |
-| Before (3cbb07f) | 9,969 of 10,240 | 7,606 tok/s | 604 tok/s |
+| Before (5c8c990) | 9,969 of 10,240 | 7,606 tok/s | 604 tok/s |
 | Now, `--voice off` (default) | 9,969 | 7,573 tok/s | 605 tok/s |
 | `--voice on`, nothing spoken | 9,132 | 7,456 tok/s | 603 tok/s |
 
