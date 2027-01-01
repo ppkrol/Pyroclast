@@ -1,0 +1,9 @@
+the beginning of the chat is the same: False 1694 1695
+decisions: 22 of 23 the same; greatest difference of the chance 0.0501
+spoken: 38 of 40 likeliest tokens the same; mean KL over the 8 best 0.0056, worst 0.0363
+   second 10: reference [[279, 25.68483], [1070, 25.57676], [421, 21.49799]] here [[1070, 25.57807], [279, 25.51854], [421, 22.08569]]
+   second 13: reference [[303, 24.64577], [9155, 24.61218], [6625, 21.58568]] here [[9155, 25.02154], [303, 24.75131], [6625, 21.90185]]
+silent: 109 of 112 likeliest tokens the same; mean KL over the 8 best 0.0058, worst 0.1232
+   second 9: reference [[948, 22.88414], [310, 22.81674], [13, 22.13389]] here [[310, 23.02744], [364, 22.73433], [948, 22.61066]]
+   second 9: reference [[248164, 19.82255], [248058, 19.45195], [248163, 12.29736]] here [[248058, 19.88652], [248164, 19.38946], [248163, 12.02544]]
+   second 10: reference [[248058, 19.86051], [248163, 19.65717], [248068, 15.95401]] here [[248163, 20.02057], [248058, 19.67862], [248068, 15.37635]]

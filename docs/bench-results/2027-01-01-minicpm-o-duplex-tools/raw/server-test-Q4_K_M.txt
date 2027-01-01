@@ -1,0 +1,88 @@
+ok      no thoughts unless asked for  | '42'
+ok      health on both ports  | minicpm, context 262144, 9132 experts in VRAM
+ok      models  | MiniCPM-o-5_5-Q4_K_M
+ok      web pages refused, proxies served  | [200, 200, 403, 403, 403]
+ok      short answer without reasoning  | 391
+ok      streamed answer with reasoning  | The sky is blue due to Rayleigh scattering ☕️ at a café.
+ok      drafted tokens reported  | 26 of 26 right, 48 written
+ok      stats
+ok      tool calls  | [{'city': 'Oslo'}, {'city': 'Lima'}]
+ok      answer from the tool results  | The weather in Oslo is -3°C with snow. The weather in Lima is 24°C and sunny.
+ok      earlier part of the chat reused  | read 31 of 495 tokens
+ok      an answer sent back with other spaces is not read again  | wrote 513, then read 18 tokens
+ok      a new chat does not read the same instructions again  | read 4079, then 14 tokens
+ok      a whole file as tool argument is valid Python  | 1306 characters
+ok      forced tool
+ok      required tool
+ok      stop string  | 7 8 9 10 11 
+ok      length limit
+ok      wrong requests get error 400
+ok      web pages from elsewhere are refused
+ok      too long a prompt  | request (312154 tokens) exceeds the available context size (262144 tokens), try 
+ok      a limit for the thoughts  | 170 characters of thought, then: We need to find the number of ways to partition 47 into thre
+ok      a limit that is not reached changes nothing  | 920 characters of thought
+ok      wrong limits get error 400
+ok      thoughts leave room for the answer  | 1040 characters of thought, then: We need to find the number of ways to assign three distinct 
+ok      responses: an answer  | 'To calculate 17 × 23:  \n\n1. Break down t', 139 of 264 tokens thought
+ok      responses: a streamed tool call  | 7 events
+ok      responses: the answer from its result, the chat not read again  | read 23 of 396 tokens; The current weather in Oslo is -3°C with snow.
+ok      responses: JSON by a schema
+ok      responses: limits and errors
+ok      model details
+ok      JSON by a schema  | {   "name": "Ada Lovelace",   "age": 36,   "city": "London" }
+ok      the schema holds even against the wish for a poem  | {   "mood": "calm",   "score": 0.95,   "lines": [     "The sea stretches far and",     "wide, a blue expanse",     "where dreams reside.",     "Waves 
+ok      any JSON object  | {   "1. Apple - Red\n2. Banana - Yellow\n3. Grape - Purple": "This is a valid list." }
+ok      a tool call is still possible instead
+ok      penalties stop repetition, zero changes nothing  | {'none': 200, 'zero': 200, 'frequency': 10, 'presence': 200, 'weak': 200, 'repeat': 1, 'vllm': 1}
+ok      guesses ahead come back after penalties  | 0% of the words before, 0% after
+ok      sees a picture  | 98 tokens in 1501 ms: To determine the colors of each half:    1. Observe the image: it is divided ver
+ok      goes on talking about a picture without reading it again  | read 24 of 232 tokens
+ok      another picture of the same size is not mixed up with it  | To determine the shape and color in the picture:    1. Observe the shape: The fi
+ok      two pictures in one message  | To determine which picture has something round, analyze each
+ok      a picture from a tool  | To determine the color of the shape in the screenshot:  
+
+1.
+ok      damaged pictures and links get error 400
+ok      hears a recording  | 324 tokens in 748 ms: To address the question about the number of spectators when the camera view flip
+ok      goes on talking about a recording without hearing it again  | read 21 of 1092 tokens: To address the
+ok      another recording is not mixed up with it  | Here's the thing about fear: It's not actually telling you to stop. It's telling
+ok      two recordings in one message  | To determine which recording contains the word "fear", analy
+ok      a picture and a recording in one message  | To determine the color of the shape and transcribe the recording:    1. Analyze the image: The shape
+ok      damaged recordings, other formats and links get error 400
+ok      speaks: a WAV file and its transcript  | 18.2 s, {'seconds': 18.2, 'first_ms': 164, 'tokens_ms': 1379, 'sound_ms': 635}: A lighthouse is a tower equipped with a bright light to guide ships at
+ok      its own ears understand it  | 100% alike: A lighthouse is a tower equipped with a bright light to guide ships at sea. It w
+ok      a spoken answer is known by its name afterwards  | read 22 of 97 tokens: Lighthouse
+ok      speaks while it writes: sound in a stream  | 100% alike, 18 pieces, the first after 163 ms
+ok      speaks a single word  | 0.80 s: Yes
+ok      thinks first, and says only the answer  | thought 635 letters, 2.1 s: Blue and yellow paint make green. | heard: Blue and yellow paint make green.
+ok      a tool call is not read aloud  | 0.0 s of speech, said: ''
+ok      a client leaves in the middle of speech, and nothing of it is in the next answer  | free after 0.3 s, then 100% alike: A lighthouse is a tower equipped with a bright light to guid
+ok      other formats, spoken JSON and unknown answers get error 400
+ok      live: only over a WebSocket, and not for a strange web page
+ok      live: a wrong beginning is refused with a reason  | ['invalid_init', 'invalid_init', 'invalid_init', 'invalid_init']
+ok      live: hears a question and answers it  |  The capital of France is Paris. It's located in the north- central pa
+ok      live: a ping comes back
+ok      live: nothing else gets in between  | a live conversation is going on: this model does nothing else meanwhile
+ok      live: says goodbye, and then chats go on  | client_closed, after 0.1 s
+ok      live: its voice can be understood, a second for a second  | [24000, 24000, 24000, 24000, 24000, 24000, 24000, 24000, 25920]: The capital of France is Paris. It's located in the north ce
+ok      live: is quiet when interrupted, and listens again  | 0 ms: 'rty two, on a jagged rock far out in the', then ' The capital of France is Paris.'
+ok      live: a client vanishes, the next one begins afresh  | free after 0.2 s; ''
+ok      live: too much sound at once, damaged sound and damaged frames end it with a reason  | ['too_fast', 'bad_message', 'bad_message']
+ok      live: a conversation longer than its context goes on  | 560 tokens forgotten, 'e north of the country and is famous for'
+ok      live tools: calls one in the middle of a conversation, and says what it has found  | [{'name': 'get_weather', 'arguments': {'city': 'Oslo'}}]:  for you. Right now in Oslo, it's minus seven degrees Celsius with heavy snow.
+ok      live tools: a wrong result is a warning, and the conversation goes on  | ["the call 'fc_call_000001' has its result already", "there is no call 'nobody' that waits for a result"]
+ok      live tools: a long result is read within a second, and understood  | 2107 tokens more, the slowest second took 511 ms, 7585 letters:  for the ship's name. The ship is called the Golden Heron.
+ok      live tools: hears of an event, and of one that is too long  | Oh, your kitchen smoke alarm just went off.
+ok      live tools: an interruption does not lose a call  |  Right now in Oslo, it's sunny and thirty-one degrees.
+ok      live tools: a client vanishes with a call in the air, the next one has no tools  | free after 0.2 s
+ok      live tools: a call goes on for many seconds, while the oldest ones are forgotten  | 300 tokens forgotten during the call; [{'name': 'get_weather', 'arguments': {'city': 'Oslo'}}];  It's foggy in Oslo right now.
+ok      client leaves while the answer is written  | free after 0.1 s
+ok      client leaves while a long prompt is read  | free after 0.1 s
+ok      the cancelled prompt sent again is read correctly  | 16384 of 73369 tokens reused; To find the values:    1. Locate Line 2500 in the data:      “Line 2500: value 3654.”    2
+ok      context grows while writing  | 3810 to 4702 tokens
+ok      switching between two long chats keeps both  | reused 12635 and 12617 of 12636 tokens, ready in 134 ms
+ok      same text after a switch as without one  | 300 tokens: To solve this, we analyze the provided data:    1. Find the code of item 650:      - Locat
+ok      the restored chat knows its own document  | code 13752
+ok      four requests at once, answers not mixed up
+ok      idle again
+ALL CHECKS PASSED

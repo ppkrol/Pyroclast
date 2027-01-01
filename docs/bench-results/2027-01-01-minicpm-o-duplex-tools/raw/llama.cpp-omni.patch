@@ -1,0 +1,113 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index f64671f..38051ff 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1251,6 +1251,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+         for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
+             ggml_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
+         }
++        if (*cur_backend_id == -1) { fprintf(stderr, "no backend for %s %s: %s %s %s\n", ggml_op_name(node->op), node->name, ggml_type_name(node->type), node->src[0] ? ggml_type_name(node->src[0]->type) : "", node->src[1] ? ggml_type_name(node->src[1]->type) : ""); fflush(stderr); }
+         GGML_ASSERT(*cur_backend_id != -1);
+     }
+ 
+diff --git a/src/llama-mmap.h b/src/llama-mmap.h
+index 5b3e473..84df30e 100644
+--- a/src/llama-mmap.h
++++ b/src/llama-mmap.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <string>
+ #include <cstdint>
+ #include <memory>
+ #include <vector>
+diff --git a/tools/omni/omni.cpp b/tools/omni/omni.cpp
+index 9998213..0a4ad88 100644
+--- a/tools/omni/omni.cpp
++++ b/tools/omni/omni.cpp
+@@ -13211,6 +13211,30 @@ static llama_token duplex_sample_fc_o5(struct omni_context * ctx_omni, common_pa
+     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx_omni->ctx_llama)));
+     const float * logits_in = llama_get_logits_ith(ctx_omni->ctx_llama, -1);
+     std::vector<float> lg(logits_in, logits_in + n_vocab);
++    // Pyroclast: the eight likeliest tokens of every step, and the Python default for the decision (speak from a chance of 0.3 on)
++    if (const char * f = std::getenv("OMNI_FC_TOP")) {
++        std::vector<int> o(n_vocab);
++        for (int i = 0; i < n_vocab; i++) o[i] = i;
++        std::partial_sort(o.begin(), o.begin() + 8, o.end(), [&](int a, int b) { return lg[a] > lg[b]; });
++        const float li = lg[ctx_omni->special_token_listen], sp0 = lg[omni::fc::token_id(ctx_omni->fc_token_ids, omni::fc::Sym::Speak)];
++        const bool decides = options.model_has(omni::fc::Sym::Listen) && options.model_has(omni::fc::Sym::Speak);
++        const float p = 1.0f / (1.0f + std::exp(li - sp0));
++        if (FILE * out = std::fopen(f, "a")) {
++            std::fprintf(out, "{\"unit\":%d,\"decides\":%d,\"chance\":%.6f,\"top\":[", ctx_omni->fc_unit_index, (int) decides, p);
++            for (int i = 0; i < 8; i++) std::fprintf(out, "%s[%d,%.5f]", i ? "," : "", o[i], lg[o[i]]);
++            std::fprintf(out, "]}\n");
++            std::fclose(out);
++        }
++        if (FILE * out = std::fopen((std::string(f) + ".history").c_str(), "w")) {
++            for (int32_t t : ctx_omni->fc_history) std::fprintf(out, "%d ", t);
++            std::fclose(out);
++        }
++        if (decides && std::getenv("DUPLEX_AS_PYTHON")) {
++            const llama_token id = p > 0.3f ? omni::fc::token_id(ctx_omni->fc_token_ids, omni::fc::Sym::Speak) : ctx_omni->special_token_listen;
++            ctx_omni->duplex_generated_tokens.push_back(id);
++            return id;
++        }
++    }
+     const float NEG_INF = -std::numeric_limits<float>::infinity();
+     auto softmax = [&](const std::vector<float> & x, std::vector<float> & out) {
+         float mx = NEG_INF;
+diff --git a/tools/omni/test/test-duplex.cpp b/tools/omni/test/test-duplex.cpp
+index b75b701..a6d0c30 100644
+--- a/tools/omni/test/test-duplex.cpp
++++ b/tools/omni/test/test-duplex.cpp
+@@ -263,7 +263,7 @@ static bool duplex_test_case(struct omni_context * ctx_omni,
+ 
+     for (int il = 0; il < cnt && !g_is_interrupted; ++il) {
+         OmniDuplexFrameResult r;
+-        if (!omni_duplex_wait_next_frame(ctx_omni, &r, /*timeout_ms=*/30000) || !r.ok) {
++        if (!omni_duplex_wait_next_frame(ctx_omni, &r, /*timeout_ms=*/1200000) || !r.ok) {
+             fprintf(stderr, "[错误] frame %d 处理失败/超时\n", il + 1);
+             break;
+         }
+@@ -619,6 +619,10 @@ int main(int argc, char ** argv) {
+     if (force_listen >= 0)     ctx_omni->force_listen_count = force_listen;
+     if (max_speak_tokens >= 2) ctx_omni->max_new_speak_tokens_per_chunk = max_speak_tokens;
+ 
++    if (std::getenv("DUPLEX_AS_PYTHON")) { // LSDecisionConfig's defaults, for a comparison with Pyroclast
++        ctx_omni->ls_binary = ctx_omni->ls_fix = ctx_omni->ls_strict_unit = ctx_omni->ls_log_prob = true;
++        ctx_omni->ls_speak_threshold = 0.3f;
++    }
+     const std::string default_prefix = "tools/omni/assets/test_case/audio_test_case/audio_test_case_";
+     bool ok = duplex_test_case(ctx_omni, run_test ? test_prefix : default_prefix,
+                                run_test ? test_count : 2, stream_interval_ms, g_pcm_push);
+diff --git a/tools/omni/vision.cpp b/tools/omni/vision.cpp
+index e16b9d3..82de801 100644
+--- a/tools/omni/vision.cpp
++++ b/tools/omni/vision.cpp
+@@ -1033,7 +1033,7 @@ private:
+     ggml_tensor * build_inp() {
+         ggml_tensor * inp_raw = build_inp_raw();
+         cb(inp_raw, "inp_raw_copy", -1);
+-        ggml_tensor * inp = ggml_conv_2d(ctx0, model.patch_embeddings, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
++        ggml_tensor * inp = ggml_conv_2d(ctx0, ggml_cast(ctx0, model.patch_embeddings, GGML_TYPE_F32), inp_raw, patch_size, patch_size, 0, 0, 1, 1);
+         inp = ggml_reshape_2d(ctx0, inp, n_patches, n_embd);
+         inp = ggml_cont(ctx0, ggml_transpose(ctx0, inp));
+         if (model.patch_bias) {
+@@ -1312,7 +1312,7 @@ struct vision_packed_graph {
+         ggml_set_name(inp_raw, "inp_raw");
+         ggml_set_input(inp_raw);
+ 
+-        ggml_tensor * inp = ggml_conv_2d(ctx0, model.patch_embeddings, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
++        ggml_tensor * inp = ggml_conv_2d(ctx0, ggml_cast(ctx0, model.patch_embeddings, GGML_TYPE_F32), inp_raw, patch_size, patch_size, 0, 0, 1, 1);
+         inp = ggml_reshape_2d(ctx0, inp, total_in, n_embd);
+         inp = ggml_cont(ctx0, ggml_transpose(ctx0, inp));
+         if (model.patch_bias) {
+@@ -3188,7 +3188,7 @@ struct image_manipulation {
+     // 缩小时核按比例放宽（抗锯齿）；先水平、再垂直，中间结果是 uint8；系数是 22 位定点。
+     // O5/o4.5 都用它对齐 HF 的 MiniCPMVImageProcessor。
+     static void pil_bicubic_resize(const vision_image_u8 & img, vision_image_u8 & dst, int target_width, int target_height) {
+-        constexpr int precision_bits = 32 - 8 - 2;
++        static constexpr int precision_bits = 32 - 8 - 2;
+         auto clip8 = [](int32_t v) -> uint8_t {
+             if (v >= (1 << precision_bits << 8)) {
+                 return 255;

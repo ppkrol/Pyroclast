@@ -80,7 +80,7 @@ fn init(j: &J) -> Result<Init, String> {
     let manner = if with && c.get("decode_mode").and_then(J::str) == Some("greedy") { Manner { temp: 0.0, ..manner } } else { manner };
     let tools = if with {
         let mut q = Silent::new(Tools::new(list.unwrap_or(&J::Arr(vec![])))?);
-        q.steps = [num("non_spoken_budget_while_listening", tools::STEPS[0] as f64, 1.0, 100.0)? as usize, num("non_spoken_budget_while_speaking", tools::STEPS[1] as f64, 1.0, 100.0)? as usize];
+        q.steps = [num("non_spoken_budget_while_listening", tools::STEPS[0] as f64, 2.0, 100.0)? as usize, num("non_spoken_budget_while_speaking", tools::STEPS[1] as f64, 2.0, 100.0)? as usize];
         Some(q)
     } else { None };
     let mut system = p.get("system_prompt").or(p.get("instructions")).and_then(J::str).unwrap_or(if with { "" } else { SYSTEM }).to_string();

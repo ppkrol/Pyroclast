@@ -1,0 +1,125 @@
+begins after 252 ms
+    9.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+   11.2  Okay, I'll count the spectators whenever the camera shows them.
+   11.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   15.2  There are thirteen spectators visible in the audience right now.
+   22.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   27.2  The camera is showing the audience again, and there are thirteen spectators visible.
+   39.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+   40.3  Got it, I'll keep an eye out for those audience shots.
+   41.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   45.2  There are thirteen spectators visible in the audience right now.
+   52.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   56.4  The camera is showing the audience again, and there are thirteen spectators visible.
+   69.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+   70.3  I'll count the spectators whenever the audience is shown.
+   71.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   75.3  There are thirteen spectators visible in the audience right now.
+   82.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   86.3  The camera is showing the audience again, and there are thirteen spectators visible.
+  100.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  101.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  102.3  I'll keep track of the spectator count each time the audience is shown.
+  106.2  There are thirteen spectators visible in the audience right now.
+  112.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  117.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  130.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  131.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  132.2  I'll count the spectators whenever the audience is shown.
+  136.2  There are thirteen spectators visible in the audience right now.
+  142.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  147.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  160.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  161.3  I'll count the spectators whenever the audience is shown.
+  161.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  165.2  There are thirteen spectators visible in the audience right now.
+  172.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  177.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  190.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  191.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  192.2  I'll count the spectators whenever the audience is shown.
+  196.2  There are thirteen spectators visible in the audience right now.
+  202.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  207.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  221.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  222.3  I'll count the spectators whenever the audience is shown.
+  222.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  226.3  There are thirteen spectators visible in the audience right now.
+  232.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  237.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  251.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  252.3  I'll count the spectators whenever the audience is shown.
+  252.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  256.3  There are thirteen spectators visible in the audience right now.
+  262.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  267.3  The camera is showing the audience again, and there are thirteen spectators visible.
+  281.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  282.3  I'll count the spectators whenever the audience is shown.
+  282.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  286.2  There are thirteen spectators visible in the audience right now.
+  292.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  297.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  312.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  313.3  I'll count the spectators whenever the audience is shown.
+  313.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  317.3  There are thirteen spectators visible in the audience right now.
+  322.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  327.3  The camera is showing the audience again, and there are thirteen spectators visible.
+  342.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  343.3  I'll count the spectators whenever the audience is shown.
+  343.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  347.2  There are thirteen spectators visible in the audience right now.
+  352.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  357.3  The camera is showing the audience again, and there are thirteen spectators visible.
+  372.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  373.3  I'll count the spectators whenever the audience is shown.
+  373.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  377.2  There are thirteen spectators visible in the audience right now.
+  382.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  387.3  The camera is showing the audience again, and there are thirteen spectators visible.
+  403.6  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  404.3  I'll count the spectators whenever the audience is shown.
+  404.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  408.3  There are thirteen spectators visible in the audience right now.
+  412.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  417.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  433.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  434.3  I'll count the spectators whenever the audience is shown.
+  434.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  438.2  There are thirteen spectators visible in the audience right now.
+  442.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  447.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  463.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  464.3  I'll count the spectators whenever the audience is shown.
+  464.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  468.2  There are thirteen spectators visible in the audience right now.
+  472.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  477.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  493.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  494.3  I'll count the spectators whenever the audience is shown.
+  494.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  498.2  There are thirteen spectators visible in the audience right now.
+  502.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  507.3  The camera is showing the audience again, and there are thirteen spectators visible.
+  524.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  525.3  I'll count the spectators whenever the audience is shown.
+  525.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  529.3  There are thirteen spectators visible in the audience right now.
+  532.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  537.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  554.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  555.3  I'll count the spectators whenever the audience is shown.
+  555.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  559.3  There are thirteen spectators visible in the audience right now.
+  562.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  567.2  The camera is showing the audience again, and there are thirteen spectators visible.
+  584.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+  585.3  I'll count the spectators whenever the audience is shown.
+  585.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  589.3  There are thirteen spectators visible in the audience right now.
+  592.3  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+  597.3  The camera is showing the audience again, and there are thirteen spectators visible.
+600 seconds heard, 226 s spoken; each took 190 ms (p95 479, p99 562, max 697); 100.0% within a second
+the answer to a second is there 180 ms after it (p95 361, max 420); first sound of 60 answers: 344 ms after the second that called for it (max 392); 0 gaps []
+40 calls (0 damaged), 20 thoughts; 2283 silent tokens, at most 25 in a second, 37 seconds went on in the next one; a call is there 336 ms after its second (max 412); the next sound comes 1.0 s after a result (max 1.1)
+ended: client_closed

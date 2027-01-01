@@ -66,7 +66,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast see FILE [--out FILE]                                    reads one picture with the picture reader alone
   pyroclast hear FILE [--out FILE] [--live on]                       hears one recording with the ears of MiniCPM-o alone, whole or second by second
   pyroclast say TEXT [--out FILE.wav]                                a text, spoken by MiniCPM-o
-  pyroclast duplex FILE.wav [--out FILE.wav] [--frames DIR]          a recording as one side of a live conversation with it
+  pyroclast duplex FILE.wav [--out FILE.wav] [--frames DIR]          a recording as one side of a live conversation with it (--tools FILE: with tools)
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
@@ -206,6 +206,7 @@ fn say(a: &Args) -> Result<(), String> {
 }
 /// `duplex FILE.wav`: a recording as one side of a live conversation, as fast as it goes. --out FILE.wav: both sides, left the recording, right the model;
 /// --trace FILE: what came of every second, a line of JSON each; --follow TRACE: says what is written there (of llama.cpp-omni or of this command), to compare the scores.
+/// --tools FILE: {"tools":[..],"system":"..","results":[".."]}, see src/minicpm/tools.rs.
 fn duplex(a: &Args) -> Result<(), String> {
     use minicpm::{duplex::{prologue, prologue_tools, Dialogue, Manner, HEARD}, tools::{self, Close, Deed, Silent, Tools}};
     let read = |f: &str| std::fs::read(f).map_err(|e| format!("{f}: {e}"));

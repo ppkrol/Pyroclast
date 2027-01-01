@@ -289,6 +289,8 @@ impl Tokenizer {
         bytes.resize(len as usize, vec![]);
         Tokenizer { joins: None, family, next: false, c, bytes, rank: HashMap::new(), base: 0, usual: 0..usual, ascii: [0; 128] }
     }
+    #[cfg(test)]
+    pub fn put(&mut self, id: u32, b: &[u8]) { self.bytes[id as usize] = b.to_vec(); }
     pub fn bytes(&self, id: u32) -> &[u8] { self.bytes.get(id as usize).map_or(&[], |b| b) }
     pub fn is_special(&self, id: u32) -> bool { !self.usual.contains(&id) }
     /// Whether the model ends its answer with this token. Gemma also stops where it waits for the results of its tool calls,

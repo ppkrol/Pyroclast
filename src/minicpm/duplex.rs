@@ -243,7 +243,7 @@ impl Dialogue {
             steps.push(w);
             ids = vec![w];
             if let Some(c) = q.take(w, tk, tell)? { break c; }
-            if steps.len() >= most || until.is_some_and(|u| Instant::now() >= u) { q.pause(tell); ids.push(SILENT_LATER); break Close::Later; }
+            if steps.len() >= most || steps.len() >= tools::FEWEST && until.is_some_and(|u| Instant::now() >= u) { q.pause(tell); ids.push(SILENT_LATER); break Close::Later; }
         };
         ids.extend([SILENT_SLOT_END, UNIT_END]);
         self.rest = ids;

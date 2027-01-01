@@ -9,6 +9,8 @@ use std::collections::VecDeque;
 
 /// Steps of the silent slot while it listens, and while it speaks.
 pub const STEPS: [usize; 2] = [45, 25];
+/// So many it gets even when time is short: with one in a second the model loses the thread ("get get get"), with two it did not.
+pub const FEWEST: usize = 4;
 /// What the authors' code says to the model at the beginning. The middle is left out if there are no pictures, the end without a recording of a voice.
 pub const SYSTEM: [&str; 4] = [
     "You are operating in duplex Agent mode. The timeline is organized into units of approximately one second. ",
@@ -315,11 +317,9 @@ impl Silent {
             NOTHING | SILENT_END => { self.owed = false; return Ok(Some(if w == NOTHING { Close::Nothing } else { Close::Done })); }
             qwen::THINK => { (self.open, self.owed, self.sent) = (Some(Open::Thought), false, 0); self.text.clear(); tell(Deed::Thinks); }
             qwen::CALL => { (self.open, self.some, self.owed, self.sent) = (Some(Open::Call), false, false, 0); self.text.clear(); self.id = self.calls.begin(); tell(Deed::Calls(self.id.clone())); }
-            qwen::THINK_END => { self.more(true, tell); self.open = None; tell(Deed::ThoughtOver(String::from_utf8_lossy(&std::mem::take(&mut self.text)).into_owned())); }
+            qwen::THINK_END => { let t = self.over(tell); tell(Deed::ThoughtOver(t)); }
             qwen::CALL_END => {
-                self.more(true, tell);
-                self.open = None;
-                let wire = String::from_utf8_lossy(&std::mem::take(&mut self.text)).into_owned();
+                let wire = self.over(tell);
                 let call = self.tools.call(&wire);
                 self.calls.done(&self.id, &call);
                 tell(Deed::Called(self.id.clone(), wire, call));
@@ -330,6 +330,12 @@ impl Silent {
     }
     /// The steps are used up.
     pub fn pause(&mut self, tell: &mut dyn FnMut(Deed)) { self.owed = self.open.is_none(); self.more(false, tell); }
+    /// The thought or call that was open, as a whole.
+    fn over(&mut self, tell: &mut dyn FnMut(Deed)) -> String {
+        self.more(true, tell);
+        (self.open, self.sent) = (None, 0);
+        String::from_utf8_lossy(&std::mem::take(&mut self.text)).into_owned()
+    }
     /// Tells what was written since the last time; a letter that is not whole yet waits.
     fn more(&mut self, last: bool, tell: &mut dyn FnMut(Deed)) {
         let new = &self.text[self.sent..];
@@ -432,6 +438,28 @@ mod tests {
         assert!(q.take(qwen::CALL_END, &Tokenizer::toy(crate::tok::Family::MiniCpm, &[]), &mut |_| {}).is_err());
         q.take(7, &Tokenizer::toy(crate::tok::Family::MiniCpm, &[]), &mut |_| {}).unwrap();
         assert_eq!(q.choose(&l), qwen::CALL_END);
+    }
+    /// The steps may run out anywhere: in the middle of a letter, and just behind the end of a call.
+    #[test] fn a_call_goes_on_in_the_next_second() {
+        let w = "<function name=\"f\"><param name=\"s\">\u{17c}!</param></function>";
+        let (a, b) = w.as_bytes().split_at(w.find('\u{17c}').unwrap() + 1);
+        let mut t = Tokenizer::toy(crate::tok::Family::MiniCpm, &["hm"]);
+        t.put(1, a);
+        t.put(2, b);
+        let ids = [qwen::THINK, 0, 0, qwen::THINK_END, qwen::CALL, 1, 2, qwen::CALL_END, SILENT_END];
+        for steps in 1..=ids.len() {
+            let (mut q, mut got) = (Silent::new(some()), vec![]);
+            for (i, id) in ids.iter().enumerate() {
+                let end = q.take(*id, &t, &mut |d| got.push(d)).unwrap();
+                assert_eq!(end.is_some(), i + 1 == ids.len());
+                if (i + 1) % steps == 0 && end.is_none() { q.pause(&mut |d| got.push(d)); q.begin(); }
+            }
+            let all = |f: &dyn Fn(&Deed) -> Option<String>| got.iter().filter_map(f).collect::<String>();
+            assert_eq!(all(&|d| if let Deed::Thought(t) = d { Some(t.clone()) } else { None }), "hmhm");
+            assert_eq!(all(&|d| if let Deed::Calling(_, t) = d { Some(t.clone()) } else { None }), w, "every {steps} steps");
+            assert!(got.contains(&Deed::ThoughtOver("hmhm".into())));
+            assert_eq!(got.last(), Some(&Deed::Called("fc_call_000001".into(), w.into(), Ok(("f".into(), J::parse("{\"s\":\"\u{17c}!\"}").unwrap())))));
+        }
     }
     #[test] fn a_spoken_slot_is_never_closed_empty() {
         let mut l = vec![0.0f32; 248168];

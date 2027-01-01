@@ -367,7 +367,7 @@ Polish, come out as babble.
 
 <a id="live-conversations"></a>
 **Live conversations** (MiniCPM-o 5.5, with `--voice on` and one slot): a WebSocket at `/v1/realtime`, over which it listens and speaks at the same time. You can interrupt it by speaking, and it may speak up by itself, for instance when something
-appears in a picture. To try it with a microphone: start the server, then `python tools/duplex_live.py`; it opens a page, which shows the words about when they are heard (the server sends them a second or two earlier). The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
+appears in a picture. To try it with a microphone: start the server, then `python tools/duplex_live.py`; it opens a page, which shows the words about when they are heard (the server sends them a second or two earlier), and has a clock, a timer and notes as tools. The messages are those of the authors' own server ([llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni)), not OpenAI's Realtime API:
 
 | From the program | |
 | --- | --- |
@@ -384,7 +384,25 @@ appears in a picture. To try it with a microphone: start the server, then `pytho
 | `session.closed` | With a `reason`, such as `client_closed`, `idle` (30 s without sound), `too_fast` (more than 10 s of sound waiting) or `invalid_init` |
 
 Within an answer every second brings a second of sound. The first one is filled up with silence in front, so that the next arrives in time; keep about 0.2 s in hand when you play them. While a conversation is going on, chats get error 503. When its context is full, the
-oldest seconds are forgotten; the instructions stay. Tools do not work in live conversations yet. How fast it is: [measurements](bench-results/2026-12-31-minicpm-o-duplex/README.md).
+oldest seconds are forgotten; the instructions stay. How fast it is: [measurements](bench-results/2026-12-31-minicpm-o-duplex/README.md).
+
+**Tools in a live conversation:** with `tools` in `session.init` (OpenAI's list of functions, as in a chat) the model thinks and calls them without a word, while it goes on listening and speaking. Your program runs the tool and sends the result; a second later
+the model knows it and says what it makes of it. Results may take as long as they like. It may think and call in up to 45 tokens a second while it listens and 25 while it speaks; what does not fit goes on in the next second.
+
+| From the program | |
+| --- | --- |
+| in `session.init` | `tools`; without a `system_prompt` the authors' own for tools is used. `config`: `non_spoken_budget_while_listening` 45, `non_spoken_budget_while_speaking` 25. Instead of `system_prompt` and `voice` also the authors' `system`: `{"segments": [{"kind": "text", "text": ..}, {"kind": "audio", "audio": WAV as base64}], "tools": [..]}` |
+| `{"type": "input.tool_result", "tool_call_id": ..., "content": ...}` | What a call has brought: text or JSON, at most a quarter of the context and 4,096 tokens. In pieces: `input.tool_result.delta` with `delta`, then `input.tool_result.done` |
+| `{"type": "input.standalone_event", "content": ...}` | Something nobody has asked about, such as a timer that is over. The model decides whether to say it |
+
+| From the server | |
+| --- | --- |
+| `response.think.begin`, `.delta`, `.end` | A thought; `full_text` at the end |
+| `response.tool_call.begin`, `.delta`, `.done` | A call. `done` has the `tool_call_id` and `call` with `name` and `arguments`, or `error` if the model wrote something that does not fit the tool: then it has been told already, and no result is expected |
+| `response.non_spoken.end` | The last event of every second; `reason` is `no_action`, `eos` or `budget_reached` (it goes on in the next second) |
+| `response.warning` | A result for a call that does not exist or has one already, or one that is too long. The conversation goes on |
+
+`response.cancel` stops the voice, not the calls. How well it works: [measurements](bench-results/2027-01-01-minicpm-o-duplex-tools/README.md).
 
 Answers carry OpenAI's `usage` and llama.cpp's `timings`.
 

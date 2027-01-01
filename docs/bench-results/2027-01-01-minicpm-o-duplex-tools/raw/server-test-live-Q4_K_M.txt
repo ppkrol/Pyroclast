@@ -1,0 +1,19 @@
+ok      live: only over a WebSocket, and not for a strange web page
+ok      live: a wrong beginning is refused with a reason  | ['invalid_init', 'invalid_init', 'invalid_init', 'invalid_init']
+ok      live: hears a question and answers it  |  The capital of France is Paris. It's located in the north- central pa
+ok      live: a ping comes back
+ok      live: nothing else gets in between  | a live conversation is going on: this model does nothing else meanwhile
+ok      live: says goodbye, and then chats go on  | client_closed, after 0.1 s
+ok      live: its voice can be understood, a second for a second  | [24000, 24000, 24000, 24000, 24000, 24000, 13440]: The capital of France is Paris. It's located in the north ce
+ok      live: is quiet when interrupted, and listens again  | 0 ms: 'ho lived alone on a rocky island far out', then ' The capital of France is Paris.'
+ok      live: a client vanishes, the next one begins afresh  | free after 0.1 s; ''
+ok      live: too much sound at once, damaged sound and damaged frames end it with a reason  | ['too_fast', 'bad_message', 'bad_message']
+ok      live: a conversation longer than its context goes on  | 592 tokens forgotten, ' the country and is famous for landmarks'
+ok      live tools: calls one in the middle of a conversation, and says what it has found  | [{'name': 'get_weather', 'arguments': {'city': 'Oslo'}}]:  for you. Right now in Oslo, it's minus seven degrees Celsius with heavy snow.
+ok      live tools: a wrong result is a warning, and the conversation goes on  | ["the call 'fc_call_000001' has its result already", "there is no call 'nobody' that waits for a result"]
+ok      live tools: a long result is read within a second, and understood  | 2104 tokens more, the slowest second took 499 ms, 7585 letters:  name. The ship is called the Golden Heron.
+ok      live tools: hears of an event, and of one that is too long  | Oh, the smoke alarm in the kitchen just went off.
+ok      live tools: an interruption does not lose a call  |  Right now in Oslo, it's sunny and thirty-one degrees.
+ok      live tools: a client vanishes with a call in the air, the next one has no tools  | free after 0.2 s
+ok      live tools: a call goes on for many seconds, while the oldest ones are forgotten  | 300 tokens forgotten during the call; [{'name': 'get_weather', 'arguments': {'city': 'Oslo'}}];  It's foggy in Oslo right now.
+ALL CHECKS PASSED
