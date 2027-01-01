@@ -30,6 +30,7 @@ Six tools are the clock, two for timers, notes, and the two for the internet. In
 - **The ordinary chat** ([ui_chat.py](raw/ui_chat.py)): thinking on and off, a spoken answer, stopped and heard again, a recording from the microphone, written down word for word, and one from a file.
 - **The download** ([hub.py](raw/hub.py)), from a server on this PC that plays Hugging Face with the real files: with the model there and the rest missing, the nine others came, each into its folder, and the model was found with eyes, ears and voice. Nothing was downloaded from Hugging Face itself.
 - **Other models** ([ui_other.py](raw/ui_other.py)): with Muse Glimmer and Qwen4 nothing of this shows, and what the page sends is what it sent before.
+- **A person with a microphone** talked to it on the page for 69 s (Q4_K_M) and found that it works. What was tried in it, and its times, were not written down.
 - **Who may talk:** the page's rules for the browser allow one address more, the page's own as a WebSocket. Other pages are refused, and so is a program that does not say where it comes from (unit tests).
 
 One old fault came to light: starting a model again while it runs failed now and then ("The running model could not be stopped"), because the page tried to end it twice. Now 20 of 20 starts worked ([ui_again.py](raw/ui_again.py)).
