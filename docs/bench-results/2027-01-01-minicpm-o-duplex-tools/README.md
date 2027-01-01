@@ -52,7 +52,13 @@ interruption while a call is open, a client that vanishes with one, and a call t
 - **`cargo test --release`** with all kernels for gfx1100: 398 passed.
 - **Other models:** no file in `kernels/` was changed.
 - **A person with a microphone** talked to it for 84 s through `tools/duplex_live.py` with its three tools (Q4_K_M) and found that it works well. By the page's own count 95 of 100 seconds took at most 259 ms, the slowest 357 ms, and the sound had one gap. All four calls were right (the time, a timer of
-  20 s and one of five minutes, a note), and it stopped when it was interrupted by voice. But when the first timer was over, it did not say so: it answered a question about boiling eggs instead. Why, and where the gap came from, was not looked into.
+  20 s and one of five minutes, a note), and it stopped when it was interrupted by voice.
+  Two things went wrong in it, both in the page, and both are put right:
+  - **A gap in the sound.** With tools one answer often follows right behind another ("Setting a timer", "The timer is set"). It was played at the end of the one before, whose last piece is shorter than a second, and so it began with what was left in hand there: 61, 88 and 107 ms instead of 200 in two
+    replayed talks. A slower second then makes a gap ([the page's player with a clock of its own](raw/player.js) shows one before, none now). `tools/duplex_bench.py` had taken a player that begins every answer with 0.2 s in hand, so it could not see that; now it has one loudspeaker, too. That can only
+    give more time than it counted with before, so the ten minutes above stay without gaps.
+  - **A timer that was over, and no word of it.** The model speaks up about one even in the middle of a question (24 of 24 tries), but not always if the user has corrected it meanwhile ("make it five minutes instead": 4 of 8, [script](raw/timer-corrected.py)): it thinks the old one gone, and the page had
+    no way to stop it. With the tool `stop_timer` it stopped the old one in 7 of 7 tries, and never when the user wanted a second one ([script](raw/timer-stopped.py)). Whoever gives it something that goes on by itself should give it a way to stop that, too.
 
 ## Not as the authors do it, and not tried
 

@@ -33,22 +33,26 @@ let ws, mic, into, out, film, timer, end = 0, playing = [], turn = null, turns =
 const say = (t, c) => { const p = document.createElement("p"); p.textContent = t; if (c) p.className = c; $("log").append(p); p.scrollIntoView({block: "end"}); return p; };
 const state = (t, c) => { $("what").textContent = t; $("dot").className = c || ""; };
 const b64 = a => { const b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); };
-function quiet() { for (const n of playing) try { n.stop(); } catch {} playing = []; end = 0; turns = []; turn = null; }
+function quiet() { for (const n of playing) try { n.stop(); } catch {} playing = []; end = 0; answer = null; turns = []; turn = null; }
 function hush() { if (!ws || ws.readyState !== 1) return; ws.send('{"type":"response.cancel"}'); const l = turns.findLast(t => t.line)?.line; quiet(); if (l) l.textContent += " \u2014 (interrupted)"; }
 // Tools of the page itself. What one returns is told the model; a timer that is over is an event nobody has asked about.
 const fn = (name, description, properties = {}) => ({type: "function", function: {name, description, parameters: {type: "object", properties, required: Object.keys(properties)}}});
 const TOOLS = [
   fn("get_time", "Tells the current date and time"),
-  fn("set_timer", "Starts a timer. When it is over, an event says so", {seconds: {type: "integer", description: "how long, in seconds"}, label: {type: "string", description: "what it is for, in a few words"}}),
+  fn("set_timer", "Starts a timer. When it is over, an event says so. Its number is for stop_timer alone: do not say it", {seconds: {type: "integer", description: "how long, in seconds"}, label: {type: "string", description: "what it is for, in a few words"}}),
+  // without it a timer the user has corrected rings all the same, and the model, which thinks it gone, keeps quiet about it
+  fn("stop_timer", "Stops a running timer. Also when the user wants another time instead of it", {timer: {type: "integer", description: "its number, as set_timer has told"}}),
   fn("write_note", "Writes a note where the user can see it", {text: {type: "string", description: "the note"}})];
-let timers = [];
+let timers = [];                                       // by their numbers, from 1 on; null: over or stopped
 function run(name, a) {
   if (name === "get_time") return {now: new Date().toLocaleString("en-GB", {weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"})};
   if (name === "set_timer") {
     if (!(a.seconds >= 1 && a.seconds <= 86400)) return {error: "a timer takes from 1 second to a day"};
-    timers.push(setTimeout(() => { say(`timer over: ${a.label}`, "tool"); if (ws?.readyState === 1) ws.send(JSON.stringify({type: "input.standalone_event", content: `The timer "${a.label}" (${a.seconds} seconds) is over. Tell the user now.`})); }, a.seconds * 1000));
-    return {status: "started", seconds: a.seconds, label: a.label};
+    const n = timers.length + 1;
+    timers.push(setTimeout(() => { timers[n - 1] = null; say(`timer ${n} over: ${a.label}`, "tool"); if (ws?.readyState === 1) ws.send(JSON.stringify({type: "input.standalone_event", content: `The timer ${n}, "${a.label}" (${a.seconds} seconds), is over. Tell the user now.`})); }, a.seconds * 1000));
+    return {status: "started", timer: n, seconds: a.seconds, label: a.label};
   }
+  if (name === "stop_timer") { const t = timers[a.timer - 1]; if (!t) return {error: `no timer ${a.timer} is running`}; clearTimeout(t); timers[a.timer - 1] = null; return {status: "stopped", timer: a.timer}; }
   if (name === "write_note") { const n = document.createElement("li"); n.textContent = a.text; $("notes").append(n); $("notes").hidden = false; return {status: "written"}; }
   return {error: "no such tool"};
 }
@@ -82,12 +86,13 @@ function show() {
   turns = turns.filter(t => !t.over || t.due.length);
 }
 setInterval(show, 40);
-function play(text) {
+let answer = null;                                     // the one that is being heard
+function play(text, of) {
   const b = Uint8Array.from(atob(text), c => c.charCodeAt(0)), f = new Float32Array(b.buffer), a = out.createBuffer(1, f.length, 24000), n = out.createBufferSource();
   a.copyToChannel(f, 0); n.buffer = a; n.connect(out.destination);
   const now = out.currentTime;
-  if (end && now > end) gaps++;
-  if (end < now) end = now + 0.2;                     // what is kept in hand against delays
+  // 0.2 s are kept in hand against delays, for every answer anew: one that follows right behind another would begin with what that one has left, which may be nothing
+  if (of !== answer) { answer = of; end = Math.max(end, now + 0.2); } else if (end < now) { gaps++; end = now + 0.2; }
   timed(end, f); n.start(end); end += a.duration; playing.push(n); n.onended = () => { playing = playing.filter(x => x !== n); };
 }
 function told(t) {
@@ -97,9 +102,9 @@ function told(t) {
   if (e.reason === "cancelled") return;
   if (/^response\.(think|tool_call|warning)/.test(e.type)) { silent(e); return; }
   if (e.kind === "text") words(e.text);
-  if (e.kind === "audio") play(e.audio);
-  if (e.kind === "listen") { state("listening", "hear"); if (!playing.length) end = 0; }
-  if (e.type === "response.done") { state("speaking", "speak"); if (e.end_of_turn || !aloud) { if (turn) { const t = turn; for (const h of t.held) t.due.push([t.last, h.text]); t.held = []; for (const d of t.due) d[0] = Math.min(d[0], end); if (e.end_of_turn) { t.over = true; turn = null; } } } if (e.end_of_turn) { const at = end; setTimeout(() => { if (end === at) end = 0; }, Math.max(0, (end - out.currentTime) * 1000)); } }
+  if (e.kind === "audio") play(e.audio, e.response_id);
+  if (e.kind === "listen") state("listening", "hear");
+  if (e.type === "response.done") { state("speaking", "speak"); if (e.end_of_turn || !aloud) { if (turn) { const t = turn; for (const h of t.held) t.due.push([t.last, h.text]); t.held = []; for (const d of t.due) d[0] = Math.min(d[0], end); if (e.end_of_turn) { t.over = true; turn = null; } } } }
   // with tools the last event of a second says how long all of it took
   if (e.kind === "listen" || e.type === "response.done") seen = e.metrics;
   if (seen && (with_tools ? e.type === "response.non_spoken.end" : e.metrics === seen)) {

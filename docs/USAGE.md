@@ -383,7 +383,7 @@ appears in a picture. To try it with a microphone: start the server, then `pytho
 | `response.done` | After every second in which it spoke; `end_of_turn` is `true` when the answer is over. `reason` is `cancelled` after `response.cancel` |
 | `session.closed` | With a `reason`, such as `client_closed`, `idle` (30 s without sound), `too_fast` (more than 10 s of sound waiting) or `invalid_init` |
 
-Within an answer every second brings a second of sound. The first one is filled up with silence in front, so that the next arrives in time; keep about 0.2 s in hand when you play them. While a conversation is going on, chats get error 503. When its context is full, the
+Within an answer every second brings a second of sound. The first one is filled up with silence in front, so that the next arrives in time; keep about 0.2 s in hand when you play them, at the beginning of every answer: with tools one often follows right behind another, and would else begin with what that one has left. While a conversation is going on, chats get error 503. When its context is full, the
 oldest seconds are forgotten; the instructions stay. How fast it is: [measurements](bench-results/2026-12-31-minicpm-o-duplex/README.md).
 
 **Tools in a live conversation:** with `tools` in `session.init` (OpenAI's list of functions, as in a chat) the model thinks and calls them without a word, while it goes on listening and speaking. Your program runs the tool and sends the result; a second later

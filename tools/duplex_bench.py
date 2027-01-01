@@ -8,7 +8,7 @@ FILE.wav: 16,000 samples a second, 16 bits, one channel. --repeat: begins again 
 --cancel-after: interrupts every answer after so many seconds. --fast: sends a second as soon as the one before is answered; then only the time per second counts.
 --tools: {"tools": [OpenAI's functions], "system": "..", "results": ["..", ..]}; a call is answered at once with the next of the results, the last one again and again. The time of a
 second then includes what the model thinks and calls without a word, and the time from a result to the first sound of the answer after it is measured, too.
-What a listener would hear is worked out with a player that waits 0.2 s before an answer: a gap is where it has run out of sound within one.
+What a listener would hear is worked out with a player that has 0.2 s in hand at the beginning of every answer: a gap is where it has run out of sound within one.
 Only the standard library."""
 import argparse, base64, json, os, socket, struct, sys, threading, time, urllib.parse, wave
 
@@ -130,10 +130,12 @@ def main():
         if k == "text": text += e["text"]
         if k == "audio":
             b = base64.b64decode(e["audio"]); n = len(b) // 4
-            if over: began, end, over = now, None, False; firsts.append((now - sent.get(u, now)) * 1000)
+            # one loudspeaker: an answer right behind another waits for its end, and begins with the same in hand
+            new = over
+            if over: began, end, over = now, max(end or 0, now + CUSHION), False; firsts.append((now - sent.get(u, now)) * 1000)
             if told is not None and not cancelled: after.append(now - told); told = None
-            play = now + CUSHION if end is None else max(end, now)
-            if end is not None and now > end: gaps.append((round(play - start, 1), (now - end) * 1000))
+            play = max(end, now)
+            if not new and now > end: gaps.append((round(play - start, 1), (now - end) * 1000))
             end = play + n / OUT; heard += n / OUT
             at = int((play - start) * OUT) * 2
             s = struct.pack(f"<{n}h", *(int(max(-1, min(1, x)) * 32767) for x in struct.unpack(f"<{n}f", b)))
