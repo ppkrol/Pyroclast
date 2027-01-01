@@ -1,0 +1,21 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 24 GiB), processor with 8 cores, AVX2 | other programs hold 1.6 GiB of VRAM, reserving 4.00
+  page-locked 0.3 GiB of RAM in 0.0 s
+  the voice takes 1.52 GiB of VRAM (loaded in 2.0 s)
+  weights loaded after 4.1 s (2.78 GiB in VRAM)
+  page-locked 17.3 GiB of RAM in 2.5 s
+  ready after 11.9 s: 9793 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 70 us per expert over PCIe
+  reading prompts: this processor takes 2.0 times as long as a Ryzen 9 9950X3D to fetch an expert from RAM, 4.5 times to calculate, and gets less to do
+position     60: mean KL 0.000183, worst 0.001388, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes
+  indexer: none in this model
+position   2040: mean KL 0.000001, worst 0.000002, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes
+  indexer: none in this model
+position   5000: mean KL 0.000012, worst 0.000128, same best token 12/12
+  identical to the last bit, by tokens per pass: 2: yes, 3: yes, 4: yes, 5: yes, 6: yes
+  indexer: none in this model
+drawing: nucleus: same (143 different tokens), 3 tokens 130 us instead of 416; top 40: same (110 different tokens), 3 tokens 74 us instead of 221; greedy: same (6 different tokens), 3 tokens 9 us instead of 22; all: same (144 different tokens), 3 tokens 24 us instead of 49
+  after 1499 tokens: the calculation went wrong: the model's scores are no numbers any more. The answer was stopped here instead of going on with nonsense. Please send the request again: the chat is then read from its start. If it happens again, the graphics card may be undervolted or overclocked too far: please try its standard settings. In the state 16441344 of 16465920 numbers are not finite, from 24576 to 16465919
+  after 1499 tokens: the drive with the model file did not deliver an expert in time, so the answer was stopped. Please send the request again. If this happens often, another program may keep the drive busy.
+answers that must be broken off: a state without numbers: noticed at once, and the next answer is whole; an expert that is late: noticed at once, and the next answer is whole
+a chat to a file and back: 21100 tokens with 1 checkpoints, 605.6 MiB: every bit is the same, and so are the 100 tokens written from there

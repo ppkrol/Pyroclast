@@ -1,0 +1,26 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 20 GiB), processor with 8 cores, AVX2 | other programs hold 0.9 GiB of VRAM, reserving 4.00
+  the voice takes 1.52 GiB of VRAM (loaded in 1.7 s)
+  weights loaded after 3.9 s (2.78 GiB in VRAM)
+  ready after 10.6 s: 7514 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 70 us per expert over PCIe
+chat, a story: read 28 at 271 tok/s, wrote 538 at 213 tok/s
+chat, advice: read 24 at 346 tok/s, wrote 600 at 228 tok/s
+chat, a long text: read 1242 at 5845 tok/s, wrote 232 at 236 tok/s
+begins after 2054 ms
+    9.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for that specific camera view change and use the count tool to determine the number of visible spectators.
+   10.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   11.3  Got it, I'll count the spectators whenever the camera shows them.
+   15.2  There are thirteen spectators visible in the audience right now.
+   22.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   27.2  The camera is showing the audience again, and there are thirteen spectators visible.
+   39.4  (thinks) The user wants to know the spectator count whenever the camera shows the audience directly. I need to watch for that specific camera view change and use the count tool to determine the number of visible spectators.
+   40.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   42.2  Understood, I will check the spectator count each time the audience is shown.
+   52.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   56.3  There are thirteen spectators visible in the audience at this moment.
+   69.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for that specific camera view change and use the count tool to determine the number of visible spectators.
+   70.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   71.3  Sure, I'll count them each time the audience is on screen.
+75 seconds heard, 23 s spoken; each took 189 ms (p95 513, p99 531, max 531); 100.0% within a second
+the answer to a second is there 182 ms after it (p95 360, max 400); first sound of 6 answers: 362 ms after the second that called for it (max 394); 0 gaps []
+5 calls (0 damaged), 3 thoughts; 309 silent tokens, at most 25 in a second, 6 seconds went on in the next one; a call is there 410 ms after its second (max 436); the next sound comes 0.9 s after a result (max 1.0)
+ended: client_closed

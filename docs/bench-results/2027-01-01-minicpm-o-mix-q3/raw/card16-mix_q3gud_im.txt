@@ -1,0 +1,25 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 16 GiB), processor with 8 cores, AVX2 | other programs hold 0.8 GiB of VRAM, reserving 3.00
+  the voice takes 1.52 GiB of VRAM (loaded in 1.8 s)
+  weights loaded after 3.8 s (2.78 GiB in VRAM)
+  ready after 10.3 s: 5742 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 70 us per expert over PCIe
+chat, a story: read 28 at 216 tok/s, wrote 577 at 191 tok/s
+chat, advice: read 24 at 324 tok/s, wrote 600 at 214 tok/s
+chat, a long text: read 1242 at 4309 tok/s, wrote 201 at 225 tok/s
+begins after 2132 ms
+    8.6  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   11.3  Okay, I'll count the spectators whenever the camera shows them directly.
+   15.3  There are thirteen spectators visible in the audience right now.
+   21.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   25.3  The camera is showing the audience again, and there are thirteen spectators.
+   38.6  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   40.3  Got it, I will keep watching for that audience shot.
+   44.2  There are thirteen spectators visible in the audience right now.
+   51.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   55.3  The camera shows the audience again, with thirteen spectators.
+   68.6  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   70.3  I'll count them each time the audience is shown.
+   74.3  There are thirteen spectators visible in the audience right now.
+75 seconds heard, 28 s spoken; each took 212 ms (p95 472, p99 630, max 630); 100.0% within a second
+the answer to a second is there 203 ms after it (p95 447, max 471); first sound of 8 answers: 390 ms after the second that called for it (max 464); 0 gaps []
+5 calls (0 damaged), 0 thoughts; 190 silent tokens, at most 24 in a second, 0 seconds went on in the next one; a call is there 593 ms after its second (max 624); the next sound comes 0.9 s after a result (max 1.0)
+ended: client_closed

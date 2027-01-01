@@ -130,6 +130,7 @@ fn model_dir(a: &Args) -> Result<PathBuf, String> {
         "gemma-31b-qat" => ("gemma-4-31B-it-qat-GGUF", "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"),
         "gemma-31b" => ("gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_S.gguf"),
         "minicpm" => ("MiniCPM-o-5_5-gguf", "MiniCPM-o-5_5-Q4_K_M.gguf"),
+        "minicpm-3bit" => ("MiniCPM-o-5_5-gguf", "MiniCPM-o-5_5-mix_q3gud_im.gguf"),
         "minicpm-8bit" => ("MiniCPM-o-5_5-gguf", "MiniCPM-o-5_5-Q8_0.gguf"),
         m => return gguf::folder_of_model(m.into()),
     };

@@ -1,0 +1,4 @@
+prose  Qmix_q3gud_im decode   rows 64 mean KL 0.008463 median 0.005849 worst 0.03805 same top 62/64
+prose  Qmix_q3gud_im prefill  rows 64 mean KL 0.008897 median 0.006465 worst 0.04912 same top 61/64
+code   Qmix_q3gud_im decode   rows 64 mean KL 0.003024 median 0.000034 worst 0.06231 same top 63/64
+code   Qmix_q3gud_im prefill  rows 64 mean KL 0.003330 median 0.000032 worst 0.06464 same top 63/64

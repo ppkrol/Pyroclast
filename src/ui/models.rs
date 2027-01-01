@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The names --model knows and what the page calls them.
-const KNOWN: [(&str, &str); 18] = [("nemochonk", "NemoChonk Nano 95B"), ("qwen4", "Qwen4 35B-A3B, 8-bit"), ("qwen4-4bit", "Qwen4 35B-A3B, 4-bit"), ("qwen4-3bit", "Qwen4 35B-A3B, 3-bit"), ("qwen4-unbound", "Qwen4 35B-A3B Unbound"),
+const KNOWN: [(&str, &str); 19] = [("nemochonk", "NemoChonk Nano 95B"), ("qwen4", "Qwen4 35B-A3B, 8-bit"), ("qwen4-4bit", "Qwen4 35B-A3B, 4-bit"), ("qwen4-3bit", "Qwen4 35B-A3B, 3-bit"), ("qwen4-unbound", "Qwen4 35B-A3B Unbound"),
         ("muse", "Muse Glimmer 1.5 30B"), ("muse-int4", "Muse Glimmer 1.5 30B, INT4"), ("muse-3bit", "Muse Glimmer 1.5 30B, 3-bit"), ("muse-ora", "Muse Glimmer 1.5 30B, Ora 3.1 bpw"), ("flash-next", "Qwen3.8-Flash-Next"), ("deepseek", "DeepSeek V4.1 Flash"),
         ("gemma-26b-qat", "Gemma 4 26B-A4B, 4-bit QAT"), ("gemma-26b", "Gemma 4 26B-A4B, 4-bit"), ("gemma-26b-8bit", "Gemma 4 26B-A4B, 8-bit"), ("gemma-31b-qat", "Gemma 4 31B, 4-bit QAT"), ("gemma-31b", "Gemma 4 31B"),
-        ("minicpm", "MiniCPM-o 5.5, 4-bit"), ("minicpm-8bit", "MiniCPM-o 5.5, 8-bit")];
+        ("minicpm", "MiniCPM-o 5.5, 4-bit"), ("minicpm-3bit", "MiniCPM-o 5.5, 3-bit"), ("minicpm-8bit", "MiniCPM-o 5.5, 8-bit")];
 
 /// The models Pyroclast has GPU code for, and anything else. The order is that of the page.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -77,7 +77,7 @@ pub fn part(file: &str) -> (&str, usize, usize) {
 pub fn quant(name: &str) -> (String, String, Option<u32>) {
     let bits = |s: &str| {
         let s = s.to_uppercase();
-        let digits = ["MXFP", "NVFP", "FP", "INT", "IQ", "Q", "BF", "F"].iter().find_map(|p| s.strip_prefix(p))?;
+        let digits = ["MIX_Q", "MXFP", "NVFP", "FP", "INT", "IQ", "Q", "BF", "F"].iter().find_map(|p| s.strip_prefix(p))?;
         let n: u32 = digits.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
         matches!(n, 1..=8 | 16 | 32).then_some(n)
     };
@@ -260,7 +260,7 @@ mod tests {
 
     #[test] fn reads_names() {
         for (n, base, qu, bits) in [("Qwen4-35B-A3B-UD-Q8_K_XL", "Qwen4-35B-A3B", "UD-Q8_K_XL", 8), ("Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS", "Muse-Glimmer-1.5-30B-GSQ-RCO", "IQ3_XXS", 3), ("Qwen4-35B-A3B-Unbound-Q4_K_M-Paired", "Qwen4-35B-A3B-Unbound", "Q4_K_M-Paired", 4),
-            ("NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE", "NemoChonk-Nano-95B-A7B-Preview-Uncensored", "MXFP4_MOE", 4), ("model.Q5_K_M", "model", "Q5_K_M", 5), ("Some-BF16", "Some", "BF16", 16), ("Muse-Glimmer-1.5-30B-INT4-Q4_K", "Muse-Glimmer-1.5-30B", "INT4-Q4_K", 4)] {
+            ("NemoChonk-Nano-95B-A7B-Preview-Uncensored-MXFP4_MOE", "NemoChonk-Nano-95B-A7B-Preview-Uncensored", "MXFP4_MOE", 4), ("model.Q5_K_M", "model", "Q5_K_M", 5), ("Some-BF16", "Some", "BF16", 16), ("MiniCPM-o-5_5-mix_q3gud_im", "MiniCPM-o-5_5", "mix_q3gud_im", 3), ("MiniCPM-o-5_5-Q4_K_M", "MiniCPM-o-5_5", "Q4_K_M", 4), ("Muse-Glimmer-1.5-30B-INT4-Q4_K", "Muse-Glimmer-1.5-30B", "INT4-Q4_K", 4)] {
             assert_eq!(quant(n), (base.to_string(), qu.to_string(), Some(bits)), "{n}");
         }
         assert_eq!(quant("Qwen3.8-Flash-Next"), ("Qwen3.8-Flash-Next".to_string(), String::new(), None));

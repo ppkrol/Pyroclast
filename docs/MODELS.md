@@ -587,21 +587,23 @@ speaks, can be interrupted, and sees your camera or screen.
 hf download openbmb/MiniCPM-o-5_5-gguf --include "MiniCPM-o-5_5-Q4_K_M.gguf" "vision/*" "audio/*" "tts/*" "token2wav-gguf/*" --local-dir models\MiniCPM-o-5_5-gguf
 ```
 
-The folders have to keep their names. For 8 bits take `MiniCPM-o-5_5-Q8_0.gguf`.
+The folders have to keep their names. For 8 bits take `MiniCPM-o-5_5-Q8_0.gguf`, for 3 bits `MiniCPM-o-5_5-mix_q3gud_im.gguf`.
 
-| | 4-bit | 8-bit |
-| --- | --- | --- |
-| **Name** | `--model minicpm` | `--model minicpm-8bit` |
-| **On disk** | 19.7 GiB | 34.4 GiB |
-| **Writes** | 250 to 370 tok/s, in ordinary chats about 245 | about 160 tok/s |
-| **Live conversations** with tools and a picture every second | 95 of 100 seconds are ready within 0.48 s | within 0.86 s, which is close to too late |
-| **Type** | Mixture of experts: 40 layers with 256 experts each, 8 of them for each token, built like Qwen3.5 35B-A3B | the same |
+| | 4-bit | 8-bit | 3-bit, `mix_q3gud_im` |
+| --- | --- | --- | --- |
+| **Name** | `--model minicpm` | `--model minicpm-8bit` | `--model minicpm-3bit` |
+| **On disk** | 19.7 GiB | 34.4 GiB | 14.4 GiB |
+| **Writes** | 250 to 370 tok/s, in ordinary chats about 245 | about 160 tok/s | in ordinary chats about 245 tok/s |
+| **Live conversations** with tools and a picture every second | 95 of 100 seconds are ready within 0.48 s | within 0.86 s, which is close to too late | within 0.45 s |
+| **Type** | Mixture of experts: 40 layers with 256 experts each, 8 of them for each token, built like Qwen3.5 35B-A3B | the same | the same |
 
-Both take 3.3 GiB more on disk: eyes 1.0, ears 0.6 and voice 1.6.
+Each takes 3.3 GiB more on disk, and they share it: eyes 1.0, ears 0.6 and voice 1.6.
 
 - **Its voice** is off unless you ask for it (`--voice on`, or **Voice** in the settings), because it takes 1.5 GiB of graphics memory. It speaks English and Chinese with one voice; other languages come out as babble.
 - **Thinking** is off unless you ask for it. It knows no levels, only on and off.
 - **Not possible:** several agents at once together with the voice, a chat in fewer bits, old chat parts in RAM. There is no draft model for it yet, so only text that repeats is guessed ahead.
+- **Cards with 16 or 20 GB:** limited to that much memory on a card with 24 GB, live conversations with a camera and tools had no gaps, with the 4-bit file, too ([measurements](bench-results/2027-01-01-minicpm-o-mix-q3/README.md)). Nobody has tried a card of that size yet, and those calculate more slowly.
+  The 3-bit file gains only a little there and is less exact, so take the 4-bit one unless your drive is short of room.
 - **Files whose names begin with `LCO`** are laid out for another program and do not run.
 - **Tested** on one PC only: RX 7900 XTX (24 GB), Ryzen 7 5800X3D, 64 GB of RAM, Windows 11. Measurements: [text](bench-results/2026-12-31-minicpm-o-text/README.md), [pictures](bench-results/2026-12-31-minicpm-o-pictures/README.md),
   [hearing](bench-results/2026-12-31-minicpm-o-sound/README.md), [speech](bench-results/2026-12-31-minicpm-o-speech/README.md), [live conversations](bench-results/2026-12-31-minicpm-o-duplex/README.md), [with tools](bench-results/2027-01-01-minicpm-o-duplex-tools/README.md),

@@ -1,0 +1,28 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 20 GiB), processor with 8 cores, AVX2 | other programs hold 0.8 GiB of VRAM, reserving 4.00
+  the voice takes 1.52 GiB of VRAM (loaded in 1.7 s)
+  weights loaded after 4.0 s (2.78 GiB in VRAM)
+  ready after 11.8 s: 7005 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 75 us per expert over PCIe
+chat, a story: read 28 at 250 tok/s, wrote 454 at 201 tok/s
+chat, advice: read 24 at 320 tok/s, wrote 600 at 223 tok/s
+chat, a long text: read 1242 at 4392 tok/s, wrote 210 at 230 tok/s
+begins after 2149 ms
+    9.4  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for a camera view flip to the audience and use the count tool for that target.
+   11.2  Okay, I'll count the spectators whenever the camera shows them.
+   11.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   15.2  There are thirteen spectators visible in the audience right now.
+   23.5  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   27.2  The camera is showing the audience again. I count thirteen spectators here.
+   39.5  (thinks) The user wants me to count spectators whenever the camera shows the audience directly. I need to watch for the camera view flipping to the audience and call count with target 'spectators in the audience' when that happens.
+   41.2  Got it, I'll keep an eye out for the audience view and count them.
+   41.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   45.2  There are thirteen spectators visible in the audience right now.
+   53.5  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   56.3  The camera is showing the audience again. I count thirteen spectators here.
+   69.5  (thinks) The user wants me to count spectators whenever the camera view flips to show the audience directly. I need to watch for the camera view switching to the audience and use the count tool with target 'spectators in the audience' at those moments.
+   71.3  Understood, I will count the spectators each time the audience is shown.
+   71.5  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   75.2  There are thirteen spectators visible in the audience right now.
+75 seconds heard, 30 s spoken; each took 196 ms (p95 526, p99 549, max 549); 100.0% within a second
+the answer to a second is there 188 ms after it (p95 401, max 415); first sound of 8 answers: 366 ms after the second that called for it (max 402); 0 gaps []
+5 calls (0 damaged), 3 thoughts; 321 silent tokens, at most 25 in a second, 4 seconds went on in the next one; a call is there 502 ms after its second (max 543); the next sound comes 0.9 s after a result (max 1.0)
+ended: client_closed

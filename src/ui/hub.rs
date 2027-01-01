@@ -39,7 +39,7 @@ const G26Q: &str = "unsloth/gemma-4-26B-A4B-it-qat-GGUF";
 const MINI: &str = "openbmb/MiniCPM-o-5_5-gguf";
 /// What MiniCPM-o sees, hears and speaks with, in folders of these names beside the model.
 const MINI_HELP: [Take; 4] = [t(MINI, "vision/*.gguf", "MiniCPM-o-5_5-gguf/vision", Role::Eyes), t(MINI, "audio/*.gguf", "MiniCPM-o-5_5-gguf/audio", Role::Ears), t(MINI, "tts/*.gguf", "MiniCPM-o-5_5-gguf/tts", Role::Voice), t(MINI, "token2wav-gguf/*.gguf", "MiniCPM-o-5_5-gguf/token2wav-gguf", Role::Voice)];
-const OFFERS: [Offer; 17] = [
+const OFFERS: [Offer; 18] = [
     Offer { id: "qwen4-4bit", file: "Qwen4-35B-A3B-UD-Q4_K_XL", kind: Kind::Qwen4, title: "Qwen4 35B-A3B", quant: "UD-Q4_K_XL", bits: 4, about: "Fast, and a good all-rounder for chat and code.",
         take: &[t(QWEN, "UD-Q4_K_XL/*.gguf", "Qwen4-35B-A3B-GGUF/UD-Q4_K_XL", Role::Model), QWEN_EYES] },
     Offer { id: "qwen4-3bit", file: "Qwen4-35B-A3B-UD-Q3_K_XL", kind: Kind::Qwen4, title: "Qwen4 35B-A3B", quant: "UD-Q3_K_XL", bits: 3, about: "For cards with 12 or 16 GB: faster there than the 4-bit file, but less exact.",
@@ -78,6 +78,8 @@ const OFFERS: [Offer; 17] = [
             t("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "dspark-*-MXFP4.gguf", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", Role::Draft), t("ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", "mmproj-*-BF16.gguf", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF", Role::Eyes)] },
     Offer { id: "minicpm", file: "MiniCPM-o-5_5-Q4_K_M", kind: Kind::MiniCpm, title: "MiniCPM-o 5.5", quant: "Q4_K_M", bits: 4, about: "Sees, hears and speaks: you can talk with it live, in English or Chinese, and show it your camera or screen. Made and tested with a 24 GB card and 64 GB of RAM.",
         take: &[t(MINI, "MiniCPM-o-5_5-Q4_K_M.gguf", "MiniCPM-o-5_5-gguf", Role::Model), MINI_HELP[0], MINI_HELP[1], MINI_HELP[2], MINI_HELP[3]] },
+    Offer { id: "minicpm-3bit", file: "MiniCPM-o-5_5-mix_q3gud_im", kind: Kind::MiniCpm, title: "MiniCPM-o 5.5", quant: "mix_q3gud_im", bits: 3, about: "Smaller than the 4-bit file, and a little faster where the card has 16 or 20 GB, but less exact.",
+        take: &[t(MINI, "MiniCPM-o-5_5-mix_q3gud_im.gguf", "MiniCPM-o-5_5-gguf", Role::Model), MINI_HELP[0], MINI_HELP[1], MINI_HELP[2], MINI_HELP[3]] },
     Offer { id: "minicpm-8bit", file: "MiniCPM-o-5_5-Q8_0", kind: Kind::MiniCpm, title: "MiniCPM-o 5.5", quant: "Q8_0", bits: 8, about: "Closer to the original model, but slower. Live conversations have less time to spare than with the 4-bit file.",
         take: &[t(MINI, "MiniCPM-o-5_5-Q8_0.gguf", "MiniCPM-o-5_5-gguf", Role::Model), MINI_HELP[0], MINI_HELP[1], MINI_HELP[2], MINI_HELP[3]] },
 ];
@@ -160,10 +162,11 @@ pub fn fit(kind: Kind, main: u64, draft: u64, card: f64, ram: f64) -> (Level, St
             else { (No, format!("Your PC has {ram:.0} GB of RAM. It was never run with less than 32 GB.")) }
         }
         Kind::MiniCpm => {
-            // run with a card of 24 GB and 64 GB of RAM only
+            // run with a card of 24 GB and 64 GB of RAM only. With `--card 16` and `--card 20` on it, conversations had no gaps
             if ram < main + 5.0 { (No, format!("Your PC has {ram:.0} GB of RAM, and it needs about {:.0}. It was never run with a part on the drive.", (main + 5.0).ceil())) }
             else if card > 19.0 { (Good, "Fits into the memory of your PC.".into()) }
-            else { (Slow, format!("It was only tested with a card of 24 GB. With {card:.0} GB it may be too slow for live conversations.")) }
+            else if card > 14.0 { (Slow, format!("Worked with {card:.0} GB of a larger card. Nobody has tried it on a card of that size, which also calculates more slowly: live conversations may falter.")) }
+            else { (Slow, format!("It was only tested with 16 GB and more. With {card:.0} GB it may be too slow for live conversations.")) }
         }
         Kind::FlashNext | Kind::DeepSeek => {
             // Flash-Next was run with 104 GiB of files and 96 GB of RAM: its word table stays on the SSD, a part of the experts lies on the card.
@@ -282,11 +285,11 @@ impl Hub {
 
     /// The models of our list. Nothing is asked for on the internet, so the sizes are those of the files on the day they were tested.
     pub fn offers(card: f64, ram: f64) -> String {
-        const SIZES: [(&str, u64, u64, u64); 17] = [("qwen4-4bit", 36_239_364_384, 0, 37_142_186_528), ("qwen4-3bit", 30_881_001_760, 0, 31_783_823_904), ("qwen4", 62_290_657_568, 2_006_805_984, 65_200_285_696), ("qwen4-unbound", 35_505_197_504, 0, 36_408_019_424),
+        const SIZES: [(&str, u64, u64, u64); 18] = [("qwen4-4bit", 36_239_364_384, 0, 37_142_186_528), ("qwen4-3bit", 30_881_001_760, 0, 31_783_823_904), ("qwen4", 62_290_657_568, 2_006_805_984, 65_200_285_696), ("qwen4-unbound", 35_505_197_504, 0, 36_408_019_424),
             ("nemochonk", 53_382_543_904, 3_530_492_736, 60_288_515_360), ("muse-3bit", 12_627_774_976, 1_883_980_192, 16_176_048_928), ("muse-int4", 15_686_273_440, 1_883_980_192, 19_234_547_392), ("muse", 20_137_128_224, 1_573_620_736, 25_563_535_680),
             ("flash-next", 111_334_654_778, 2_786_568_256, 115_028_765_978), ("deepseek", 249_400_979_751, 8_506_280_032, 258_879_467_879),
             ("gemma-26b-qat", 14_249_047_104, 251_939_328, 15_695_814_688), ("gemma-26b", 16_947_541_728, 461_766_816, 18_604_136_800), ("gemma-26b-8bit", 27_636_232_928, 461_766_816, 29_292_828_000), ("gemma-31b-qat", 17_287_670_048, 279_955_968, 18_768_352_512), ("gemma-31b", 17_399_835_584, 514_687_104, 19_115_249_184),
-            ("minicpm", 21_166_323_776, 0, 24_663_487_616), ("minicpm-8bit", 36_902_474_176, 0, 40_399_638_016)];
+            ("minicpm", 21_166_323_776, 0, 24_663_487_616), ("minicpm-3bit", 15_504_013_792, 0, 19_001_177_632), ("minicpm-8bit", 36_902_474_176, 0, 40_399_638_016)];
         let list: Vec<String> = OFFERS.iter().map(|o| {
             let (_, main, draft, all) = SIZES.iter().find(|s| s.0 == o.id).unwrap();
             let (level, say) = fit(o.kind, *main, *draft, card, ram);
@@ -562,7 +565,7 @@ mod tests {
         assert!(groups(&[Remote { path: "LCO-MiniCPM-o-5_5-Q4_K_M.gguf".into(), bytes: 1, sha: String::new() }]).is_empty());
         assert_eq!(groups(&l).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["MiniCPM-o-5_5-Q4_K_M"]);
         // every one of them belongs to what is downloaded, in a folder of its own
-        for o in OFFERS.iter().filter(|o| o.kind == Kind::MiniCpm) { for r in &l { assert!(o.id == "minicpm-8bit" && r.path.contains("Q4_K") || o.take.iter().any(|k| fits(k.what, &r.path)), "{} {}", o.id, r.path); } }
+        for o in OFFERS.iter().filter(|o| o.kind == Kind::MiniCpm) { for r in &l { assert!(o.id != "minicpm" && r.path.contains("Q4_K") || o.take.iter().any(|k| fits(k.what, &r.path)), "{} {}", o.id, r.path); } }
     }
     #[test] fn offers_are_the_known_models() {
         for o in &OFFERS {

@@ -1,0 +1,28 @@
+Pyroclast 0.7.4 on AMD Radeon RX 7900 XTX (gfx1100, RDNA 3, 16 GiB), processor with 8 cores, AVX2 | other programs hold 0.8 GiB of VRAM, reserving 3.00
+  the voice takes 1.52 GiB of VRAM (loaded in 1.7 s)
+  weights loaded after 3.6 s (2.78 GiB in VRAM)
+  ready after 11.5 s: 5353 of 10240 experts in VRAM, context up to 262144, prompts in chunks of 16384, 75 us per expert over PCIe
+chat, a story: read 28 at 170 tok/s, wrote 491 at 162 tok/s
+chat, advice: read 24 at 284 tok/s, wrote 600 at 203 tok/s
+chat, a long text: read 1242 at 3546 tok/s, wrote 236 at 210 tok/s
+begins after 2344 ms
+    9.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+   11.3  Okay, I'll count the spectators whenever the camera shows them.
+   11.5  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   15.3  There are thirteen spectators visible in the audience right now.
+   22.5  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   27.3  The camera is showing the audience again, and there are thirteen spectators visible.
+   39.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+   40.3  Got it, I'll keep an eye out for the audience shots.
+   41.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   45.3  There are thirteen spectators visible in the audience right now.
+   52.5  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   56.4  The camera is showing the audience again, and there are thirteen spectators visible.
+   69.5  (thinks) The user wants to know the number of spectators whenever the camera shows the audience directly. I need to watch for shots of the audience and use the count tool to determine how many are visible.
+   70.4  I'll count the spectators whenever the audience is shown.
+   71.4  (calls) {"name": "count", "arguments": {"target": "spectators in the audience"}}
+   75.3  There are thirteen spectators visible in the audience right now.
+75 seconds heard, 29 s spoken; each took 233 ms (p95 549, p99 637, max 637); 100.0% within a second
+the answer to a second is there 219 ms after it (p95 474, max 488); first sound of 8 answers: 467 ms after the second that called for it (max 481); 0 gaps []
+5 calls (0 damaged), 3 thoughts; 307 silent tokens, at most 25 in a second, 3 seconds went on in the next one; a call is there 450 ms after its second (max 520); the next sound comes 1.0 s after a result (max 1.0)
+ended: client_closed

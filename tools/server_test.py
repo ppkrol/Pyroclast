@@ -250,14 +250,14 @@ def live_test():
     w.send({"type": "input.standalone_event", "content": "x " * 9000}); got = talk(w, still(2)); ok = len(warned(got)) == 1 and "at most" in warned(got)[0]
     w.send({"type": "input.standalone_event", "content": "The smoke alarm in the kitchen has just gone off. Tell the user at once."}); got = talk(w, still(10)); t = text(got).lower()
     check("live tools: hears of an event, and of one that is too long", ok and ("alarm" in t or "smoke" in t or "kitchen" in t), f"{text(got)[:90]}")
-    got = talk(w, oslo + still(20), until=called); c = called(got); w.send({"type": "response.cancel"}); talk(w, still(2))
+    got = talk(w, oslo + still(20), until=called); c, before = called(got), text(got); w.send({"type": "response.cancel"}); talk(w, still(2))
     if c: w.send({"type": "input.tool_result", "tool_call_id": c[-1]["tool_call_id"], "content": "sunny, 31 degrees"})
     got = talk(w, still(10)); t = text(got).lower()
-    check("live tools: an interruption does not lose a call", bool(c) and ("sun" in t or "31" in t or "thirty" in t), text(got)[:90])
-    c = called(talk(w, oslo + still(20), until=called)); w.close(); t0 = time.time()
+    check("live tools: an interruption does not lose a call", bool(c) and ("sun" in t or "31" in t or "thirty" in t), text(got)[:90] if c else f"no call, but: {before[:120]}")
+    got = talk(w, oslo + still(20), until=called); c, before = called(got), text(got); w.close(); t0 = time.time()
     while post({"messages": [u("Hi")], "max_tokens": 3})[0] != 200 and time.time() - t0 < 20: time.sleep(0.1)
     t0 = time.time() - t0; w, e = begin(use_tts=False); got = talk(w, still(4)); w.close()
-    check("live tools: a client vanishes with a call in the air, the next one has no tools", bool(c) and not called(got) and t0 < 5 and e.get("tools") is False and not any(x["type"].startswith("response.non") for x in got), f"free after {t0:.1f} s")
+    check("live tools: a client vanishes with a call in the air, the next one has no tools", bool(c) and not called(got) and t0 < 5 and e.get("tools") is False and not any(x["type"].startswith("response.non") for x in got), f"free after {t0:.1f} s" + ("" if c else f"; no call, but: {before[:120]}"))
     time.sleep(0.5); w, _ = begin(tools=both, use_tts=False, config={"context_max_tokens": 1152, "non_spoken_budget_while_listening": 2, "non_spoken_budget_while_speaking": 2}); got = talk(w, still(40) + oslo + still(60), until=called); c = called(got)
     n = [e["metrics"].get("forgotten_tokens", 0) if e.get("kind") == "listen" or e["type"] == "response.done" else e["type"] for e in got]; n = sum(x for x in n[n.index("response.tool_call.begin"):] if isinstance(x, int)) if "response.tool_call.begin" in n else 0
     if c: w.send({"type": "input.tool_result", "tool_call_id": c[0]["tool_call_id"], "content": "fog"})
