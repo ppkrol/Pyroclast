@@ -243,7 +243,8 @@ For `pyroclast serve`, `chat` and the other commands. Most of them are also on t
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--ctx` | the model's own limit | longest chat, in tokens. Without it a chat can grow to what the model was made for, or to what fits on the card; the start says how far. If RAM is short, some experts live in graphics memory alone, which leaves less room; a number given here comes first, and more experts go to the SSD instead |
-| `--reserve` | 4 or more; Muse 3 or more; less on cards under 20 GB | GiB of graphics memory left for Windows and other programs |
+| `--reserve` | 4 or more; Muse 3 or more; less on cards under 20 GB | GiB of graphics memory that Pyroclast's own buffers leave. The graphics driver, Windows and other programs take theirs from it, so less than that stays free |
+| `--keep-free` | off | instead of `--reserve`: MiB of graphics memory that stay really free. What the driver and other programs hold is measured at the start and left besides. [More](#which-reserve) |
 | `--gpu` | the largest supported card | which graphics card to use, by number |
 | `--prefill-cpu-cost` | measured | how expensive the processor's part of reading a prompt is taken to be. Higher: the graphics card fetches more of the missing experts instead. Without this option Pyroclast [times the processor at the start](bench-results/2026-12-22-processor-timing/README.md), which is usually best. A number switches that off: 1 stands for a Ryzen 9 9950X3D. Not for Muse; Qwen4 files with NVFP4 experts always count as 1 |
 | `--prefill-cpu-cost-1k` | off | the same per 1,024 new tokens, at most `--prefill-cpu-cost`: with 64 and 4 it is 4 up to 1K tokens, 16 at 4K and 64 from 16K on |
@@ -283,7 +284,10 @@ For `pyroclast serve`, `chat` and the other commands. Most of them are also on t
 | `--eyes` | found by itself | picture reader file, or `off` |
 | `--eyes-memory` | auto | NemoChonk and Qwen4/Flash picture readers: `ram` keeps the reader in RAM (page-locked when possible), `file` streams it from the GGUF file, `auto` keeps it in RAM and uses the file only when there is not enough free RAM (512 MiB is left free besides the reader's size). `file` uses about 3 GiB less RAM for the BF16 NemoChonk reader but reads it from the drive again when the file is not in the page cache. The picture output is the same in both modes. Muse Glimmer, DeepSeek and Gemma 4 keep their picture reader in RAM |
 
-**Which `--reserve`?** What it keeps free is never used for the chat, so the task manager always shows that much as free. With `--ctx`, or if the chat is shorter than the
+<a id="which-reserve"></a>**Which `--reserve`?** It is what Pyroclast's own buffers leave of the whole card, not what the task manager shows as free: the driver's share for Pyroclast and everything other programs hold
+come out of it. Without the option Pyroclast adds up what other programs hold at the start; a number given here is taken as it is. To say what is to stay free in the end, use
+`--keep-free` with a number of MiB, such as `--keep-free 1024`. It counts what is in use at the start: programs opened later take from what is free. What the driver takes last was measured under Windows
+on an RX 7900 XTX only, where about 0.1 GiB more than that stayed free at most; elsewhere it can be a little more or less. With `--ctx`, or if the chat is shorter than the
 model allows, the start says where the graphics memory went. An example from an RX 7900 XT with 20 GB and Muse Glimmer in 4 bits, [measured by its owner](https://github.com/AlienTekOrigin/Pyroclast/issues/51):
 
 | `--reserve` | Longest chat |

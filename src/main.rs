@@ -69,7 +69,7 @@ const USAGE: &str = "Pyroclast - NemoChonk Nano 95B, Qwen4 35B-A3B, Muse Glimmer
   pyroclast probe                                                    hardware checks, no model needed
   pyroclast --version                                                which version this is
 
-Common: --model nemochonk|qwen4|muse|gemma-31b-qat|gemma-26b-qat|DIR  --ple FILE (Qwen4: n-gram table from a separate GGUF)  --parts DIR (where parts of a split model lie that are not beside the others; several folders as in PATH)  --lora FILE (Muse: GGUF LoRA adapter)  --lora-scale F (default 1; 0 = off)  --ctx N (longest chat in tokens; without it what the model was made for, if it fits)  --chunk 16384  --reserve GIB (VRAM left for others)  --swaps 16 (8-bit Qwen4: 32)  --guess N (most tokens guessed per pass: 5 for Qwen, 15 for Gemma 31B, otherwise 3; 0 = off)  --draft DIR|off (draft head or draft model)
+Common: --model nemochonk|qwen4|muse|gemma-31b-qat|gemma-26b-qat|DIR  --ple FILE (Qwen4: n-gram table from a separate GGUF)  --parts DIR (where parts of a split model lie that are not beside the others; several folders as in PATH)  --lora FILE (Muse: GGUF LoRA adapter)  --lora-scale F (default 1; 0 = off)  --ctx N (longest chat in tokens; without it what the model was made for, if it fits)  --chunk 16384  --reserve GIB (VRAM that Pyroclast's own buffers leave; the driver and other programs take theirs from it)  --keep-free MIB (instead of --reserve: VRAM that stays really free)  --swaps 16 (8-bit Qwen4: 32)  --guess N (most tokens guessed per pass: 5 for Qwen, 15 for Gemma 31B, otherwise 3; 0 = off)  --draft DIR|off (draft head or draft model)
         --gpu N (which graphics card, if there are several)  --card GIB (use no more VRAM than a card of this size has)  --ram GIB (use no more RAM than this)
         --ssd auto|on|off (whether the rarest experts may stay on the SSD: if they fit nowhere else, for a longer context too, or never)
         --table auto|ram|disk (Qwen4: whether its word table for the layers lies in RAM or stays on the SSD)
@@ -209,6 +209,20 @@ fn ram_left(a: &Args) -> usize { ((if eyes_file(a).is_some() { 1.9 } else { 1.0 
 fn threads_for(cores: usize, asked: Option<usize>) -> usize {
     match asked { None => if cores == 0 { 16 } else { cores.min(16) }, Some(n) => n.clamp(1, cores.max(16)) }
 }
+/// GiB of VRAM the driver takes only while the engine is made, after `reserve_for` has looked: dense models, and those with experts, where most of it goes
+/// while the experts are loaded. Measured under Windows on an RX 7900 XTX: 0.02 to 0.03, and 0.55 to 0.67 with NemoChonk and Qwen4, however large the reserve
+/// and however much RAM is page-locked. Nobody has measured it under Linux: less there only means that more stays free.
+const LATE: (f64, f64) = (0.05, 0.7);
+/// What the engine must leave so that `keep` stays free in the end, for --keep-free. All in GiB: `now` is in use on the card with the weights loaded,
+/// `ours` of it are the weights, `before` was in use before the start. The rest is the driver's share and other programs.
+fn reserve_for(keep: f64, now: f64, ours: f64, before: f64, dense: bool) -> f64 { keep + (now - ours).max(before) + if dense { LATE.0 } else { LATE.1 } }
+#[cfg(test)]
+#[test] fn what_is_to_stay_free_comes_on_top() {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(near(reserve_for(0.5, 19.3, 19.0, 0.0, true), 0.8 + LATE.0)); // nothing but the driver beside us
+    assert!(near(reserve_for(1.5, 21.0, 19.0, 1.1, true), 3.5 + LATE.0)); // a desktop too
+    assert!(near(reserve_for(1.5, 19.5, 19.0, 1.1, false), 2.6 + LATE.1)); // others were moved out of the card for a moment: they come back
+}
 #[cfg(test)]
 #[test] fn more_threads_only_if_asked_for() {
     for (cores, asked, want) in [(8, None, 8), (32, None, 16), (0, None, 16), (32, Some(32), 32), (32, Some(64), 32), (24, Some(20), 20), (8, Some(12), 12), (8, Some(32), 16), (0, Some(32), 16), (32, Some(0), 1)] { assert_eq!(threads_for(cores, asked), want, "{cores} cores, {asked:?}"); }
@@ -304,7 +318,11 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     // Muse and the dense Gemma take all their VRAM at the start and fetch nothing later: the driver's share and a little are enough
     let dense = tk.family == tok::Family::Muse || tk.family == tok::Family::Gemma && gemma::dense::model::Model::known(&g);
     let (least, more) = if dense { (3.0, 1.25) } else if card > 19.0 { (4.0, 2.0) } else if card > 14.0 { (2.5, 2.0) } else { (1.5, 1.25) };
-    let reserve = a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))?;
+    let keep = a.str("keep-free").map(|_| a.num("keep-free", 0.0f64)).transpose()?.map(|mib| mib / 1024.0);
+    if keep.is_some_and(|k| !k.is_finite() || k < 0.0) { return Err("--keep-free must be non-negative and finite: MiB of graphics memory".into()); }
+    if keep.is_some() && a.str("reserve").is_some() { return Err("--keep-free and --reserve do not go together: please give only one of them".into()); }
+    // With --keep-free only a guess until the weights are loaded: then the driver's share can be measured.
+    let mut reserve = match keep { Some(k) => k + others + 1.0 + if dense { LATE.0 } else { LATE.1 }, None => a.num("reserve", f64::max(least, ((others + more) * 4.0).ceil() / 4.0))? };
     eprintln!("Pyroclast {VERSION} on {} ({}, {}, {card:.0} GiB), processor with {} cores, {} | other programs hold {others:.1} GiB of VRAM, reserving {reserve:.2}", gpu.name, gpu.chip, gpu.family(), cpu::cores().len(), cpu::kind());
     let mut drafts: Vec<PathBuf> = vec![]; // Muse keeps what its draft model has seen of a chat
     let mut paced = "Ryzen 9 9950X3D"; // whose times the processor's are compared with
@@ -363,6 +381,13 @@ fn load(a: &Args) -> Result<(Box<dyn Engine>, tok::Tokenizer), String> {
     };
     let show = |what: &str, ours: usize| if a.str("vram").is_some() { hip::bind_thread(); let g = (1u64 << 30) as f64; let now = win::of_card(&win::vram_in_use(), gpu.luid, &gpu.pci).unwrap_or(0.0); eprintln!("  VRAM {what}: Windows counts {now:.2} GiB; others {others:.2} + ours {:.2}; unexplained {:.2}", ours as f64 / g, now - others - ours as f64 / g); };
     show("with the weights", vram);
+    if let Some(k) = keep {
+        let ours = vram as f64 / (1u64 << 30) as f64;
+        match win::of_card(&win::vram_in_use(), gpu.luid, &gpu.pci) {
+            Some(now) => { reserve = reserve_for(k, now, ours, others, dense); eprintln!("  --keep-free: {:.0} MiB stay free, {:.2} GiB are for the driver and other programs", k * 1024.0, reserve - k); }
+            None => eprintln!("  --keep-free: how much of the card is in use cannot be read here, so {:.2} GiB are left for the driver and other programs, a guess", reserve - k),
+        }
+    }
     eprintln!("  weights loaded after {:.1} s ({:.2} GiB in VRAM)", t0.elapsed().as_secs_f32(), vram as f64 / (1u64 << 30) as f64);
     // What the experts may take: without --ram all that is free now, less what Windows and the picture reader need.
     let mut files: Vec<PathBuf> = g.paths.iter().chain(&drafts).cloned().collect();

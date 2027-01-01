@@ -19,7 +19,7 @@ function Say($m) { $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [$Model] $
 
 # The options from settings.json for this model. Only known names and plain values get through.
 function Chosen {
-  $file = "$PSScriptRoot\settings.json"; $known = 'ctx', 'kv-spill', 'kv-window', 'kv', 'reserve', 'card', 'ram', 'table', 'ssd', 'learn', 'park', 'eyes', 'draft', 'guess', 'swaps', 'belt', 'chunk', 'prefill-cpu-cost', 'threads', 'slots', 'turns', 'keep-chats', 'lan', 'lan-bind', 'lan-port', 'picture-tokens', 'temp', 'top-p', 'hosts'
+  $file = "$PSScriptRoot\settings.json"; $known = 'ctx', 'kv-spill', 'kv-window', 'kv', 'reserve', 'keep-free', 'card', 'ram', 'table', 'ssd', 'learn', 'park', 'eyes', 'draft', 'guess', 'swaps', 'belt', 'chunk', 'prefill-cpu-cost', 'threads', 'slots', 'turns', 'keep-chats', 'lan', 'lan-bind', 'lan-port', 'picture-tokens', 'temp', 'top-p', 'hosts'
   if (-not (Test-Path -LiteralPath $file)) { return '' }
   try { $mine = (Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json).$Model } catch { $null = Say 'settings.json cannot be read and is ignored'; return '' }
   if (-not $mine) { return '' }

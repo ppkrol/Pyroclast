@@ -2,6 +2,12 @@
 
 Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from version to version](docs/benchmarks/versions.md).
 
+## Unreleased
+
+**New**
+- **`--keep-free MIB` says how much graphics memory stays really free.** `--reserve` only limits Pyroclast's own buffers: the driver and other programs take theirs from it, so less stayed free than
+  the number said, and the description promised otherwise ([#241](https://github.com/AlienTekOrigin/Pyroclast/issues/241)). `--reserve` and the automatic choice work as before.
+
 ## 0.7.6 - 2026-12-31
 
 **New**
