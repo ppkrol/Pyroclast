@@ -51,7 +51,8 @@ interruption while a call is open, a client that vanishes with one, and a call t
 - **`same --at 5000`** with the voice loaded, temperatures 0, 0.7 and 1: identical ([Q4_K_M](raw/same-Q4_K_M.txt) 200 tokens, [Q8_0](raw/same-Q8_0.txt) 150). Its speeds mean nothing: a compiler was running.
 - **`cargo test --release`** with all kernels for gfx1100: 398 passed.
 - **Other models:** no file in `kernels/` was changed.
-- **A person with a microphone** talked to it for at most a minute and a half through `tools/duplex_live.py` with its three tools (Q4_K_M) and found that it works well. Nothing was measured there.
+- **A person with a microphone** talked to it for 84 s through `tools/duplex_live.py` with its three tools (Q4_K_M) and found that it works well. By the page's own count 95 of 100 seconds took at most 259 ms, the slowest 357 ms, and the sound had one gap. All four calls were right (the time, a timer of
+  20 s and one of five minutes, a note), and it stopped when it was interrupted by voice. But when the first timer was over, it did not say so: it answered a question about boiling eggs instead. Why, and where the gap came from, was not looked into.
 
 ## Not as the authors do it, and not tried
 
