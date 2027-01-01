@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Log in - Pyroclast</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/ui.css">
+<script src="/login.js" defer></script>
+</head>
+<body class="outside">
+<header>
+  <h1></h1>
+  <canvas id="field" aria-hidden="true"></canvas>
+</header>
+<main>
+<form class="panel" id="login"><h2>Log in</h2><p class="note" id="where"></p>
+  <label>Key <input id="key" name="password" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required autofocus aria-describedby="hint"></label>
+  <p id="wrong" class="bad" role="alert" hidden></p>
+  <p class="buttons"><button type="submit" class="main" id="enter">Log in</button></p>
+  <p id="hint" class="dim">The key that Pyroclast was started with (<code>--api-key</code>). This browser stays logged in for 30 days, or until Pyroclast is started anew.</p>
+</form>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

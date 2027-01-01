@@ -4,7 +4,7 @@
 
 [Which one?](#which-one) · [Folders](#folders) · [NemoChonk](#nemochonk-nano-95b) ([finetunes](#nemochonk-finetunes-and-other-files)) · [Qwen4](#qwen4-35b-a3b) ([finetunes](#qwen4-finetunes-and-other-files)) · [Muse Glimmer](#muse-glimmer-15-30b) · [Qwen3.8-Flash-Next](#qwen38-flash-next) ([finetunes](#qwen38-flash-next-finetunes-and-other-files)) · [DeepSeek](#deepseek-v41-flash) · [Gemma 4](#gemma-4) · [MiniCPM-o](#minicpm-o-55) · [Pictures](#pictures)
 
-One model runs at a time. Every model needs its own GPU code, so other models do not work. Finetunes do, if they are of [NemoChonk Nano 95B](#nemochonk-finetunes-and-other-files), [Qwen4 35B-A3B](#qwen4-finetunes-and-other-files), [Muse Glimmer 1.5 30B](#muse-finetunes-and-other-files), [Qwen3.8-Flash-Next](#qwen38-flash-next-finetunes-and-other-files) or [Gemma 4](#gemma-4) 26B-A4B and 31B.
+One model runs at a time. Every model needs its own GPU code, so other models do not work. Finetunes do, if they are of [NemoChonk Nano 95B](#nemochonk-finetunes-and-other-files), [Qwen4 35B-A3B](#qwen4-finetunes-and-other-files), [Muse Glimmer 1.5 30B](#muse-finetunes-and-other-files), [Qwen3.8-Flash-Next](#qwen38-flash-next-finetunes-and-other-files), [DeepSeek V4.1 Flash](#deepseek-finetunes-and-other-files) or [Gemma 4](#gemma-4) 26B-A4B and 31B.
 
 ## Which one?
 
@@ -16,10 +16,10 @@ One model runs at a time. Every model needs its own GPU code, so other models do
 | **Qwen4 35B-A3B, 8-bit** | 602,112 tokens | 32,000 | 53 GiB of RAM, or [32 GB and an SSD](HARDWARE.md#nemochonk-and-8-bit-qwen4-with-32-gb-of-ram) | `--model qwen4` |
 | **Qwen4 35B-A3B Unbound** | 577,536 tokens | 32,000 | 31 GiB of RAM | `--model qwen4-unbound` |
 | **Muse Glimmer 1.5 30B** | 80,000 to 100,000 tokens on a 24 GB card | 32,000 | a 24 GB graphics card | `--model muse` |
-| **Muse Glimmer 1.5 30B, INT4** | 369,664 tokens on a 24 GB card, about 57,000 with 20 GB | 59,000 | a 20 GB graphics card (simulated) | `--model muse-int4` |
+| **Muse Glimmer 1.5 30B, INT4** | 369,664 tokens on a 24 GB card, about 57,000 with 20 GB | 59,000 | a 20 GB graphics card | `--model muse-int4` |
 | **Muse Glimmer 1.5 30B, 3-bit** | 761,856 tokens on a 24 GB card, about 127,000 with 16 GB | 59,000 | a 16 GB graphics card | `--model muse-3bit` |
 | **Muse Glimmer 1.5 30B, Ora 3.1 bpw** | at least 262,144 tokens | 262,144 | a 24 GB graphics card | `--model muse-ora` |
-| **Qwen3.8-Flash-Next** | 262,144 tokens | 151,045 | 96 GB of RAM, a 24 GB graphics card and an SSD | `--model flash-next` |
+| **Qwen3.8-Flash-Next** | 262,144 tokens | 151,045 | 96 GB of RAM, or [64 GB with a smaller file](HARDWARE.md#qwen38-flash-next-and-deepseek-v41-flash), a 24 GB graphics card and an SSD | `--model flash-next` |
 | **DeepSeek V4.1 Flash, 2-bit** | 1,048,576 tokens | 553,455 | 96 GB of RAM, a 24 GB graphics card and a fast SSD with 242 GiB of room | `--model deepseek` |
 | **Gemma 4 26B-A4B, 4-bit** | 262,144 tokens | 32,000 | a 24 GB graphics card | `--model gemma-26b-qat` |
 | **Gemma 4 31B, 4-bit** | 35,840 tokens on a 24 GB card | 32,000 | a 24 GB graphics card | `--model gemma-31b-qat` |
@@ -127,9 +127,10 @@ The draft head and the picture reader are found in the model's folder.
 
 | File | Works |
 | --- | --- |
-| IQ3_S (37.2 GiB) | yes, tested on one PC |
-| IQ2_XXS (26.2 GiB) | yes, tested on one PC |
-| IQ3_XXS, IQ2_S, IQ2_XS | should, all their formats are supported, but nobody has tried them |
+| IQ3_S (37.2 GiB) | yes, on several PCs |
+| IQ2_XXS (26.2 GiB) | yes |
+| IQ3_XXS, IQ2_S | yes, in reports: [IQ3_XXS](https://github.com/AlienTekOrigin/Pyroclast/issues/155), [IQ2_S](https://github.com/AlienTekOrigin/Pyroclast/issues/122) |
+| IQ2_XS | should, all its formats are supported, but nobody has tried it |
 
 IQ3_S beside Unsloth's 4-bit file on a PC with an RX 7900 XTX, a Ryzen 7 5800X3D and 64 GB of RAM:
 
@@ -291,9 +292,8 @@ of 14.5 GiB (without the word table for the layers) on Linux with an RX 7900 XTX
 | File from [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) | Works |
 | --- | --- |
 | IQ3_XXS | yes, tested |
-| IQ3_S | should, all its formats are supported, but nobody has tried it |
-| IQ2_S, Q2_K_XL | no, they contain IQ1_S |
-| Q3_K_XXS, Q3_K, Q3_K_XL, Q4_K_S | should, as [any other file](#qwen4-finetunes-and-other-files), but nobody has tried it |
+| IQ3_S | yes, [in a report](https://github.com/AlienTekOrigin/Pyroclast/issues/130) |
+| IQ2_S, Q2_K_XL, Q3_K_XXS, Q3_K, Q3_K_XL, Q4_K_S | should, as [any other file](#qwen4-finetunes-and-other-files), but nobody has tried it |
 
 The word table is a file of its own there. Put it beside the model under the model's name with `00002-of-00002`, or name it with `--ple`.
 On a card with 24 GB, `UD-Q3_K_XL` is as fast and closer to the 8-bit file.
@@ -391,7 +391,7 @@ hf download meta-models/Muse-Glimmer-1.5-30B-GGUF Muse-Glimmer-1.5-30B-INT4-Q4_K
 | `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` | 1.5 GiB | the picture reader, Q8_0 and Q4_1 weights |
 
 Start it with `pyroclast serve --model muse-int4`, or name the folder or the first file. The draft model and the picture reader in the same folder are found by their names (`dflash-*.gguf` or `*-dflash.gguf`, `mmproj-*.gguf` or `*-mmproj.gguf`); `--draft FILE` and `--eyes FILE` point at them by hand.
-With the draft model it takes about 15.9 GiB of graphics memory, so a 20 GB card has room for a chat of about 56,000 tokens with `--reserve 3`. That was tried by limiting a 24 GB card; nobody has reported a real 20 GB card yet.
+With the draft model it takes about 15.9 GiB of graphics memory, so a 20 GB card has room for a chat of about 56,000 tokens with `--reserve 3`. [An RX 7900 XT](https://github.com/AlienTekOrigin/Pyroclast/issues/51) got the same.
 
 Compared with the Unbound file it reads about 5% faster and writes 23% faster on average (one of three texts was slower), and leaves room for much longer chats.
 With a long prompt it can miss the task: asked to ignore a list of 300 lines and count, it repeats the list, and full precision prefers that too.
@@ -515,7 +515,7 @@ hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF --include "*IQ2_XX
 | **Context** | 1,048,576 tokens. Its context is so small that a million tokens fit on a 24 GB card and take the place of only about 80 experts |
 | **License** | MIT |
 
-- **Only tried on one PC:** RX 7900 XTX, 96 GB of RAM and a WD_BLACK SN850X. About 10,200 of the 15,360 experts are in memory there. With less RAM or a slower drive it is slower, or does not start.
+- **Tried on one PC:** RX 7900 XTX, 96 GB of RAM and a WD_BLACK SN850X. About 10,200 of the 15,360 experts are in memory there. With less RAM or a slower drive it is slower, or does not start. A second PC, with slower RAM, ran the [IQ1_S file](#deepseek-finetunes-and-other-files).
 - **Exactness:** over 300 tokens the distance from a double-precision calculation of the same file (mean KL divergence) is 0.0073 when writing and 0.0087 when reading.
 - **It is slower than the other models,** because the processor calculates many of its experts and some have to come from the SSD first.
 - Nothing is ever written to the drive.
@@ -523,12 +523,22 @@ hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF --include "*IQ2_XX
 
 ### DeepSeek finetunes and other files
 
+The five **ISTA-DASLab GSQ-RCO IQ1_S** shards take 96.71 GiB. They use Q1_0 in the routed experts of 24 layers.
+They share the 103 GiB Engram table with IQ2_XXS. Fetch it once and point `--model` at the first IQ1_S shard.
+If the table is in another directory, give its path with `--ple`. The `deepseek` alias still selects IQ2_XXS.
+
+```powershell
+$dir = "models\DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"
+hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF --include "*IQ1_S-0*.gguf" "*Engram-IQ4_NL.gguf" --local-dir $dir
+pyroclast serve --model "$dir\DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S-00001-of-00005.gguf"
+```
+
 Any finetune of DeepSeek V4.1 Flash can run, and any other file of it, such as [those from Unsloth](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF) from UD-IQ1_S to UD-Q8_K_XL.
 
 | Part of the model | Formats it can have |
 | --- | --- |
-| Experts, another one in every block if need be | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, Q2_K, Q3_K, MXFP4 |
-| All other matrices, the output and the words | those, IQ4_XS, IQ4_NL, Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, BF16 and F16 |
+| Experts, another one in every block if need be | Q1_0, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, Q2_K, Q3_K, MXFP4 |
+| All other matrices, the output and the words | those except Q1_0, plus IQ4_XS, IQ4_NL, Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, BF16 and F16 |
 | Word table for the layers | IQ4_NL, Q2_K, Q3_K, Q4_0, Q4_1, Q4_K, Q5_0, Q5_1, Q5_K, Q6_K, Q8_0, F8 (MXFP8), BF16, F16 |
 
 - **Within a block,** the first two matrices of its experts have to have the same format.
@@ -624,4 +634,4 @@ Larger pictures are reduced first. NemoChonk was measured with an early version.
 For these two, the picture reader alone needs 0.06 and 0.7 s with Qwen3.8-Flash-Next, and 0.11 and 1.1 s with DeepSeek. The first picture
 after a start takes a second or two longer. Muse Glimmer reads a picture where some of its weights lie and puts these back afterwards, so pictures need no room beside the chat; the copy takes 1.2 GiB of RAM.
 
-The NemoChonk and Qwen4 picture readers (Qwen3.8-Flash-Next uses the same Qwen4 reader) stay in RAM by default (page-locked when possible), as in 0.6.5. If RAM is short, or with `--eyes-memory file`, their weights stay in the GGUF file and stream from it while a picture is read; the page cache holds what fits. For NemoChonk this includes BF16, F16 and Q8_0 reader files. Muse Glimmer, DeepSeek and Gemma 4 load their reader into RAM. With `pyroclast see` on `docs/img/page-chat.png` on 0.7.1, the default RAM reader peaks at 3.57 GiB for BF16 NemoChonk, 2.09 GiB for Q8_0 NemoChonk and 1.26 GiB for Qwen4; the file fallback uses 0.58, 0.54 and 0.48 GiB. Picture outputs are byte-identical between the modes and match 0.6.8. [0.7.1 measurements](bench-results/2026-12-30-eyes-071/README.md) and [0.6.8 measurements](bench-results/2026-12-29-eyes-068/README.md).
+The NemoChonk and Qwen4 picture readers (Qwen3.8-Flash-Next uses the same Qwen4 reader) stay in RAM by default (page-locked when possible). If RAM is short, or with `--eyes-memory file`, their weights stay in the GGUF file and stream from it while a picture is read; the page cache holds what fits. For NemoChonk this includes BF16, F16 and Q8_0 reader files. Muse Glimmer, DeepSeek and Gemma 4 load their reader into RAM. With `pyroclast see` on `docs/img/page-chat.png` on 0.7.1, the default RAM reader peaks at 3.57 GiB for BF16 NemoChonk, 2.09 GiB for Q8_0 NemoChonk and 1.26 GiB for Qwen4; the file fallback uses 0.58, 0.54 and 0.48 GiB. Picture outputs are byte-identical between the modes and match 0.6.8. [0.7.1 measurements](bench-results/2026-12-30-eyes-071/README.md) and [0.6.8 measurements](bench-results/2026-12-29-eyes-068/README.md).

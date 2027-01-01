@@ -6,7 +6,7 @@ KERNEL WG(128) void v_mul(VGemmArgs a) {
     LDS f16x8 x[2][4][128], w[4][128];                     // [half][8 columns][patch], [8 columns][row]
     const int t0 = gid() * 128, r0 = gidy() * 128, l = tid(), wave = l >> 5, n = l & 15, tw = (wave & 1) * 64, rw = (wave >> 1) * 64;
     typedef u16 u16x8 __attribute__((ext_vector_type(8)));
-    Acc<4, 4> c;
+    Acc<4, 4> c; c.t0 = tw; c.n0 = rw;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -57,7 +57,7 @@ KERNEL WG(128) void v_mul(VGemmArgs a) {
             }
         barrier();
     }
-    gemm_out<2>(c, [&](int t, int r, f32 v) {
+    gemm_out(c, [&](int t, int r, f32 v) {
         if (t0 + t >= a.T || r0 + r >= a.N) return;
         const i64 i = (i64)(t0 + t) * a.N + r0 + r;
         v += a.bias[r0 + r];

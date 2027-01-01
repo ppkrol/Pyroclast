@@ -20,6 +20,7 @@ const WARMED: f32 = 1.0;
 fn touch(_: &Model, _: usize, _: usize, _: usize) {}
 const TURNS: bool = false;
 const HINT: usize = 0;
+const LONG_CHUNK: usize = 16384; // no larger ones for long prompts: nobody has tried them here
 const SSD_CHUNK: usize = 8192;
 const MAX_PARTS: usize = PARTS;
 const ABATCH: usize = 128;

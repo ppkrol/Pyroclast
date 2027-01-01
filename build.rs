@@ -22,32 +22,29 @@ const CLANG: [&str; 5] = ["lib/llvm/bin/clang++.exe", "lib/llvm/bin/clang++", "b
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for v in ["PYROCLAST_ROCM", "HIP_PATH", "ROCM_PATH"] { println!("cargo:rerun-if-env-changed={v}"); }
-    println!("cargo:rerun-if-env-changed=PYROCLAST_CHIPS");
-    println!("cargo:rerun-if-env-changed=PYROCLAST_KERNELS");
-    println!("cargo:rerun-if-env-changed=PYROCLAST_CCACHE");
+    for v in ["PYROCLAST_ROCM", "PYROCLAST_CHIPS", "PYROCLAST_KERNELS", "PYROCLAST_CCACHE", "ROCM_PATH", "HIP_PATH", "HIPCXX", "HIP_DEVICE_LIB_PATH", "GPU_TARGETS", "AMDGPU_TARGETS"] { println!("cargo:rerun-if-env-changed={v}"); }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=kernels");
     println!("cargo:rerun-if-changed=src/qwen4/grids.rs");
     std::fs::write(out.join("grids.h"), grids::header()).unwrap();
     std::fs::write(out.join("grids16.h"), grids::header16()).unwrap();
-    // PYROCLAST_ROCM, else a ROCm folder beside the repository (rocm-10.2 on Windows, rocm on Linux), else /opt/rocm on Linux, else what
-    // ROCm's own HIP_PATH or ROCM_PATH name, if there is a compiler. These come last: they often name an older ROCm.
-    let rocm = std::env::var("PYROCLAST_ROCM").map(PathBuf::from).unwrap_or_else(|_| {
+    // PYROCLAST_ROCM, else a ROCm folder beside the repository (rocm-10.2 on Windows, rocm on Linux), else what ROCm's own ROCM_PATH or HIP_PATH
+    // name, if there is a compiler (HIPCXX may name one elsewhere), else /opt/rocm. On Windows those two often name an older ROCm.
+    let compiler = set("HIPCXX").map(PathBuf::from);
+    let rocm = set("PYROCLAST_ROCM").map(PathBuf::from).unwrap_or_else(|| {
         let beside = root.join("..").join(if cfg!(windows) { "rocm-10.2" } else { "rocm" });
         if beside.exists() { return beside; }
-        if cfg!(not(windows)) && PathBuf::from("/opt/rocm").exists() { return PathBuf::from("/opt/rocm"); }
-        let own = ["HIP_PATH", "ROCM_PATH"].iter().filter_map(|v| Some((v, PathBuf::from(std::env::var_os(v)?)))).find(|(_, p)| CLANG.iter().any(|c| p.join(c).exists()));
-        own.map_or(beside, |(v, p)| { println!("cargo:warning=building with the ROCm that {v} names: {} (tested with 10.2)", p.display()); p })
+        let own = ["ROCM_PATH", "HIP_PATH"].iter().filter_map(|v| Some((v, PathBuf::from(set(v)?)))).find(|(_, p)| compiler.is_some() || CLANG.iter().any(|c| p.join(c).exists()));
+        if let Some((v, p)) = own { println!("cargo:warning=building with the ROCm that {v} names: {} (tested with 10.2)", p.display()); return p; }
+        if cfg!(windows) { beside } else { "/opt/rocm".into() }
     });
     // Windows' ROCm puts clang++ in lib\llvm\bin\clang++.exe; the Linux SDKs use llvm/bin/clang++ (or lib/llvm/bin/clang++).
-    let clang = CLANG.iter()
-        .map(|p| rocm.join(p)).find(|p| p.exists())
-        .unwrap_or_else(|| panic!("clang++ not found under {} (set PYROCLAST_ROCM to the ROCm folder)", rocm.display()));
-    // Device bitcode: Windows' lib\llvm\amdgcn\bitcode or the Linux SDK's llvm/lib/amdgcn/bitcode.
-    let bitcode = ["lib/llvm/amdgcn/bitcode", "lib/llvm/lib/amdgcn/bitcode", "llvm/lib/amdgcn/bitcode", "amdgcn/bitcode"].iter()
-        .map(|p| rocm.join(p)).find(|p| p.is_dir())
-        .unwrap_or_else(|| panic!("amdgcn bitcode not found under {} (set PYROCLAST_ROCM)", rocm.display()));
+    let clang = match compiler {
+        Some(c) => { if !runs(&c) { panic!("HIPCXX={}: this compiler could not be started", c.display()); } c }
+        None => CLANG.iter().map(|p| rocm.join(p)).find(|p| p.exists()).unwrap_or_else(|| panic!("clang++ not found under {} (set PYROCLAST_ROCM to the ROCm folder, or HIPCXX to the compiler)", rocm.display())),
+    };
+    // Device bitcode: Windows' lib\llvm\amdgcn\bitcode or the Linux SDK's llvm/lib/amdgcn/bitcode. A distribution may keep it with its clang, which then finds it itself.
+    let bitcode = set("HIP_DEVICE_LIB_PATH").map(PathBuf::from).or_else(|| ["lib/llvm/amdgcn/bitcode", "lib/llvm/lib/amdgcn/bitcode", "llvm/lib/amdgcn/bitcode", "amdgcn/bitcode"].iter().map(|p| rocm.join(p)).find(|p| p.is_dir()));
     // The test build runs the RDNA 4 code on an RDNA 3 card, see kernels/prelude.h.
     let as_rdna4 = std::env::var_os("CARGO_FEATURE_AS_RDNA4").is_some();
     let as_rdna2 = std::env::var_os("CARGO_FEATURE_AS_RDNA2").is_some(); // the same for RDNA 2
@@ -71,11 +68,11 @@ fn main() {
         Ok(c) => c.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         Err(_) if as_rdna4 || as_rdna2 => CHIPS.iter().filter(|c| c.starts_with("gfx110")).map(|c| c.to_string()).collect(),
         // For the cards in this PC only: all 13 chips take many times as long. Without one, or for another system, for all.
-        Err(_) => {
+        Err(_) => targets().unwrap_or_else(|| {
             let here = if std::env::var("HOST") == std::env::var("TARGET") { cards(clang.parent().unwrap()) } else { vec![] };
             if here.is_empty() { println!("cargo:warning=no supported card found in this PC: building for all {} chips, which takes long. PYROCLAST_CHIPS=gfx1100 (for example) builds for one", CHIPS.len()); every() }
             else { println!("cargo:warning=building for the card in this PC only: {}. PYROCLAST_CHIPS=all builds for every card", here.join(", ")); here }
-        }
+        }),
     };
     println!("cargo:rustc-env=PYROCLAST_ALL_CHIPS={}", CHIPS.join(","));
     if let Some(c) = chips.iter().find(|c| !CHIPS.contains(&c.as_str())) { panic!("PYROCLAST_CHIPS: {c} is not one of {}", CHIPS.join(", ")); }
@@ -119,7 +116,7 @@ fn main() {
                 .args(matches!(*name, "qwen4g" | "deepseek" | "deepseekm" | "muse" | "gemma" | "gemmax" | "gemmad" | "gemmadx").then(|| format!("-I{}", out.display())))
                 .args(matches!(*name, "qwen4i" | "nemochonki" | "nemochonkm").then(|| ["-DIQ".to_string(), format!("-I{}", out.display())]).into_iter().flatten())
                 .arg(format!("--rocm-path={}", rocm.display()))
-                .arg(format!("--rocm-device-lib-path={}", bitcode.display()))
+                .args(bitcode.as_ref().map(|b| format!("--rocm-device-lib-path={}", b.display())))
                 .arg("-o").arg(out.join(format!("{name}-{chip}.co"))).arg(&src)
                 .status()
                 .expect("could not start clang++");
@@ -128,6 +125,19 @@ fn main() {
     });
     let list: String = chips.iter().map(|c| format!("    (\"{c}\", include_bytes!(\"nemochonk-{c}.co\"), include_bytes!(\"qwen4-{c}.co\"), include_bytes!(\"probe-{c}.co\"), include_bytes!(\"qwen4k-{c}.co\"), include_bytes!(\"muse-{c}.co\"), include_bytes!(\"qwen4n-{c}.co\"), include_bytes!(\"qwen4k3-{c}.co\"), include_bytes!(\"qwen4i-{c}.co\"), include_bytes!(\"qwen4km-{c}.co\"), include_bytes!(\"deepseek-{c}.co\"), include_bytes!(\"qwen4f-{c}.co\"), include_bytes!(\"qwen4a-{c}.co\"), include_bytes!(\"nemochonka-{c}.co\"), include_bytes!(\"nemochonki-{c}.co\"), include_bytes!(\"qwen4g-{c}.co\"), include_bytes!(\"deepseekm-{c}.co\"), include_bytes!(\"nemochonkm-{c}.co\"), include_bytes!(\"gemma-{c}.co\"), include_bytes!(\"gemmax-{c}.co\"), include_bytes!(\"gemmad-{c}.co\"), include_bytes!(\"gemmadx-{c}.co\"), include_bytes!(\"minicpm-{c}.co\"), include_bytes!(\"voice-{c}.co\")),\n")).collect();
     std::fs::write(out.join("codes.rs"), format!("&[\n{list}]\n")).unwrap();
+}
+
+/// A variable that is set and not empty.
+fn set(name: &str) -> Option<std::ffi::OsString> { std::env::var_os(name).filter(|v| !v.is_empty()) }
+
+/// The chips that GPU_TARGETS or AMDGPU_TARGETS name, which other HIP projects are built with too. They are often the list of a whole
+/// distribution, so what Pyroclast has no kernels for is left out. None: neither is set, or nothing on the list can be built.
+fn targets() -> Option<Vec<String>> {
+    let (from, list) = ["GPU_TARGETS", "AMDGPU_TARGETS"].iter().find_map(|v| Some((v, set(v)?.to_string_lossy().into_owned())))?;
+    let named: Vec<&str> = list.split([',', ';', ' ']).filter_map(|c| c.trim().split(':').next()).collect(); // a chip may carry features: gfx1100:xnack-
+    let ours: Vec<String> = CHIPS.iter().filter(|c| named.contains(*c)).map(|c| c.to_string()).collect();
+    println!("cargo:warning={from}: {}", if ours.is_empty() { format!("none of {} is on this list", CHIPS.join(", ")) } else { format!("building for {}", ours.join(", ")) });
+    Some(ours).filter(|o| !o.is_empty())
 }
 
 /// The supported chips in this PC, as the tool beside clang names them. Empty if there is none or the tool does not work.

@@ -283,7 +283,7 @@ template <class Which, class Out> DEV void mix_pmul(const FormatArgs& a, int t0,
     int row = 0;
     const FormatMat mat = which(wave, row);
     const i64 N = (i64)mat.rows * K, tile = (i64)(row >> 7) * (K >> 5) * 128 + (row & 127), sup = (i64)(row >> 7) * (K >> 8) * 128 + (row & 127);
-    Acc<4, 4> acc;
+    Acc<4, 4> acc; acc.t0 = tw; acc.n0 = rw;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -352,7 +352,7 @@ template <class Which, class Out> DEV void mix_pmul(const FormatArgs& a, int t0,
 KERNEL WG(128) W8 void p_mix(FormatArgs a) {
     const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * 128;   // see `launch_mul`
     mix_pmul(a, t0, [&](int wave, int& row) { int i = 0; row = r0; while (i < 2 && row >= a.m[i].rows) row -= a.m[i++].rows; row += wave * 32; return a.m[i]; }, [&](const Acc<4, 4>& c) {
-        gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.limit) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * a.scale; });
+        gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.limit) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * a.scale; });
     });
 }
 // A tile has 32 rows of gate, 32 of up, and so on.
@@ -385,7 +385,7 @@ template <class Which, class Out> DEV void mix_pmul_tall(const FormatArgs& a, in
     int row = 0;
     const FormatMat mat = which(wave, row);
     const i64 N = (i64)mat.rows * K, tile = (i64)(row >> 7) * (K >> 5) * 128 + (row & 127), sup = (i64)(row >> 7) * (K >> 8) * 128 + (row & 127);
-    Acc<4, 4> acc;
+    Acc<4, 4> acc; acc.t0 = tw; acc.n0 = rw;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -445,7 +445,7 @@ template <class Which, class Out> DEV void mix_pmul_tall(const FormatArgs& a, in
 KERNEL WG(256) W8 void p_mix_tall(FormatArgs a) {
     const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * 256;
     mix_pmul_tall(a, t0, [&](int wave, int& row) { int i = 0; row = r0; while (i < 2 && row >= a.m[i].rows) row -= a.m[i++].rows; row += wave * 32; return a.m[i]; }, [&](const Acc<4, 4>& c) {
-        gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.limit) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * a.scale; });
+        gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.limit) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * a.scale; });
     });
 }
 KERNEL WG(256) W8 void p_mix_ffn_tall(FormatArgs a) {

@@ -9,7 +9,7 @@ FILE.wav: 16,000 samples a second, 16 bits, one channel. --repeat: begins again 
 --tools: {"tools": [OpenAI's functions], "system": "..", "results": ["..", ..]}; a call is answered at once with the next of the results, the last one again and again. The time of a
 second then includes what the model thinks and calls without a word, and the time from a result to the first sound of the answer after it is measured, too.
 What a listener would hear is worked out with a player that has 0.2 s in hand at the beginning of every answer: a gap is where it has run out of sound within one.
-Only the standard library."""
+For a server with --api-key put the key into PYROCLAST_API_KEY. Only the standard library."""
 import argparse, base64, json, os, socket, struct, sys, threading, time, urllib.parse, wave
 
 RATE, OUT, PIECE = 16000, 24000, 0.1      # samples a second in and out; seconds of sound per message
@@ -17,12 +17,13 @@ CUSHION = 0.2                             # what the player keeps in hand
 
 class Ws:
     """A WebSocket client, as small as it can be."""
-    def __init__(self, url, timeout=60, origin=None):
+    def __init__(self, url, timeout=60, origin=None, more=""):
         u = urllib.parse.urlparse(url)
         self.s = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         key = base64.b64encode(os.urandom(16)).decode()
-        o = f"Origin: {origin}\r\n" if origin else ""
+        o = (f"Origin: {origin}\r\n" if origin else "") + more # further lines for the head
+        if os.environ.get("PYROCLAST_API_KEY"): o += f"Authorization: Bearer {os.environ['PYROCLAST_API_KEY']}\r\n"
         self.s.sendall(f"GET {u.path} HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n{o}\r\n".encode())
         self.f = self.s.makefile("rb")
         self.status = int(self.f.readline().split()[1])

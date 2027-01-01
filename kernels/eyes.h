@@ -37,7 +37,7 @@ KERNEL WG(256) void v_gemm(VGemmArgs a) {
     gemm<BF16P, 2, 4, 4, 2, 32>(m, (const u8*)a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t, int k) { return part(t, k, false); }, c);
     gemm<BF16P, 2, 4, 4, 2, 32>(m, (const u8*)a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t, int k) { return part(t, k, true); }, rest);
     plus(c, rest);
-    gemm_out<2>(c, [&](int t, int r, f32 v) {
+    gemm_out(c, [&](int t, int r, f32 v) {
         if (t0 + t >= a.T || r0 + r >= a.N) return;
         const i64 i = (i64)(t0 + t) * a.N + r0 + r;
 #ifdef EYES_BIAS
@@ -70,7 +70,7 @@ KERNEL WG(256) void v_dot(VLookArgs a) {
     plus(c, rest);
     gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)k, 0, VK, r0, a.n, a.cnt - t0, xl, rest);
     plus(c, rest);
-    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt && r0 + r < a.n) a.s[(i64)(h * VQ + t0 + t) * a.np + r0 + r] = v * VSCALE; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt && r0 + r < a.n) a.s[(i64)(h * VQ + t0 + t) * a.np + r0 + r] = v * VSCALE; });
 }
 KERNEL WG(256) void v_soft(VLookArgs a) {
     LDS f32 r[8];
@@ -111,5 +111,5 @@ KERNEL WG(256) void v_val(VLookArgs a) {
     plus(c, rest);
     gemm<F16P, 2, 4, 4, 2, 32>(m, (const u8*)v, 0, a.np, 0, VK, a.cnt - t0, xl, rest, len);
     plus(c, rest);
-    gemm_out<2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt) a.part[((i64)(h * VQ + t0 + t) * a.parts + gidy()) * 128 + r] = v; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.cnt) a.part[((i64)(h * VQ + t0 + t) * a.parts + gidy()) * 128 + r] = v; });
 }

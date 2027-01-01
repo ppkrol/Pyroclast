@@ -2,7 +2,7 @@
 // after the other, wherever it lies; see raw.rs. This is the maths of those that are not in VRAM.
 use super::raw;
 use crate::gguf::{IQ2_XS, MXFP4};
-#[cfg(test)] use crate::gguf::{IQ1_M, IQ1_S, IQ2_S, IQ2_XXS, IQ3_S, IQ3_XXS, Q2_K, Q3_K};
+#[cfg(test)] use crate::gguf::{IQ1_M, IQ1_S, IQ2_S, IQ2_XXS, IQ3_S, IQ3_XXS, Q1_0, Q2_K, Q3_K};
 use crate::qwen4::experts::glu;
 
 pub const H: usize = 5120;
@@ -21,8 +21,8 @@ impl Kind {
     pub const fn size(self) -> usize { self.down_at() + raw::bytes(self.down, N) }
     /// Whether the kernels made for three formats alone take it.
     pub fn usual(self) -> bool { raw::usual(self.up) && raw::usual(self.down) }
-    /// What the kernels call it: the format of gate and up, and that of down times three, or ten in the kernels for `more` formats.
-    pub fn number(self, more: bool) -> i32 { let n = |t: u32| raw::ALL.iter().position(|&x| x == t).unwrap() as i32; n(self.up) + if more { 10 } else { 3 } * n(self.down) }
+    /// What the kernels call it: the format of gate and up, and that of down times the number of formats.
+    pub fn number(self, more: bool) -> i32 { let n = |t: u32| raw::ALL.iter().position(|&x| x == t).unwrap() as i32; n(self.up) + if more { raw::ALL.len() as i32 } else { 3 } * n(self.down) }
 }
 /// Room for any of them, and for those of the usual formats.
 pub const LARGEST: usize = Kind { up: MXFP4, down: MXFP4 }.size();
@@ -87,8 +87,9 @@ pub mod tests {
     use crate::cpu::{choose, cores, pin, Pool};
     use super::super::raw::tests::plain;
     use std::sync::atomic::{AtomicUsize, Ordering::*};
-    pub const KINDS: [Kind; 10] = [Kind { up: IQ1_M, down: IQ2_XXS }, Kind { up: IQ2_XXS, down: IQ2_XS }, Kind { up: IQ2_XS, down: IQ1_M }, Kind { up: IQ1_S, down: IQ2_S }, Kind { up: IQ2_S, down: IQ3_XXS }, Kind { up: IQ3_XXS, down: IQ1_S },
-        Kind { up: IQ3_S, down: Q3_K }, Kind { up: Q3_K, down: MXFP4 }, Kind { up: MXFP4, down: IQ3_S }, Kind { up: IQ2_XXS, down: Q2_K }];
+    pub const KINDS: [Kind; 13] = [Kind { up: IQ1_M, down: IQ2_XXS }, Kind { up: IQ2_XXS, down: IQ2_XS }, Kind { up: IQ2_XS, down: IQ1_M }, Kind { up: IQ1_S, down: IQ2_S }, Kind { up: IQ2_S, down: IQ3_XXS }, Kind { up: IQ3_XXS, down: IQ1_S },
+        Kind { up: IQ3_S, down: Q3_K }, Kind { up: Q3_K, down: MXFP4 }, Kind { up: MXFP4, down: IQ3_S }, Kind { up: IQ2_XXS, down: Q2_K },
+        Kind { up: Q1_0, down: Q1_0 }, Kind { up: Q1_0, down: IQ1_S }, Kind { up: Q1_0, down: IQ2_XXS }];
     /// An expert of random weights, its matrices row after row.
     pub fn made_up_expert(k: Kind, next: &mut impl FnMut() -> u32) -> Vec<u8> {
         let mut e = vec![];
@@ -101,7 +102,7 @@ pub mod tests {
         let mut next = dice(1);
         for k in KINDS {
             let e = made_up_expert(k, &mut next);
-            let xs: Vec<Vec<f32>> = (0..3).map(|_| (0..H).map(|_| ((next() % 2001) as f32 / 1000.0 - 1.0) * if matches!(k.up, IQ1_M | IQ1_S) { 600.0 } else { 60.0 }).collect()).collect(); // large enough for the limits
+            let xs: Vec<Vec<f32>> = (0..3).map(|_| (0..H).map(|_| ((next() % 2001) as f32 / 1000.0 - 1.0) * if matches!(k.up, IQ1_M | IQ1_S | Q1_0) { 600.0 } else { 60.0 }).collect()).collect(); // large enough for the limits
             let mut out = vec![vec![0f32; H]; 3];
             unsafe { expert(E { p: e.as_ptr(), kind: k }, &xs.iter().map(|x| x.as_ptr()).collect::<Vec<_>>(), &out.iter_mut().map(|o| o.as_mut_ptr()).collect::<Vec<_>>(), &mut vec![]) };
             let mul = |ty: u32, at: usize, rows: std::ops::Range<usize>, x: &[f64]| -> Vec<f64> {

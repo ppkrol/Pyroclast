@@ -16,20 +16,31 @@ services:
     network_mode: host
     devices:
       - /dev/kfd
-      - /dev/dri
+      # the file of one card, or /dev/dri for all cards of the PC
+      - ${RENDER_NODE:-/dev/dri}
     # The numbers of the video and render groups on your system: getent group video render
     group_add:
       - "${VIDEO_GID:?set VIDEO_GID}"
       - "${RENDER_GID:?set RENDER_GID}"
     user: "${PUID:-1000}:${PGID:-1000}"
+    # Pyroclast needs these devices and no other rights. It writes to /tmp and /notes, nowhere else.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
     environment:
       HOME: /tmp
+      PYROCLAST_NOTES: /notes
+      # only who sends this key may use the API; empty: nobody is asked
+      PYROCLAST_API_KEY: ${API_KEY:-}
     volumes:
-      # Pyroclast writes a small profile file beside the model, so this is not read-only.
       - type: bind
         source: ${MODELS:?set MODELS to your model folder}
         target: /models
+        read_only: true
         bind: { create_host_path: false }
+      # What Pyroclast notes for its next start: how much RAM the driver copes with, and which experts your chats use. No words.
+      - notes:/notes
     mem_limit: ${MEM_LIMIT:?set MEM_LIMIT, for example 54g}
     memswap_limit: ${MEM_LIMIT:?set MEM_LIMIT, for example 54g}
     ulimits:
@@ -71,3 +82,6 @@ services:
       - "${BIND:-127.0.0.1}"
       - --hosts
       - "${HOSTS:-}"
+
+volumes:
+  notes:

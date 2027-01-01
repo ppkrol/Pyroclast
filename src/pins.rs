@@ -51,7 +51,13 @@ impl Note {
     }
 }
 
-fn file() -> Option<PathBuf> { Some(std::env::current_exe().ok()?.with_file_name("page-lock.txt")) }
+/// Where a file or folder with notes of the engine lies: beside the program, or in the folder that PYROCLAST_NOTES names. In a container nothing
+/// can be written beside the program, and what is written elsewhere is gone with the container.
+pub fn notes(name: &str) -> Option<PathBuf> { place(std::env::var_os("PYROCLAST_NOTES").map(PathBuf::from), name) }
+fn place(named: Option<PathBuf>, name: &str) -> Option<PathBuf> {
+    match named.filter(|d| !d.as_os_str().is_empty()) { Some(d) => Some(d.join(name)), None => Some(std::env::current_exe().ok()?.with_file_name(name)) }
+}
+fn file() -> Option<PathBuf> { notes("page-lock.txt") }
 fn read() -> Note { file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Note::default(), |t| Note::parse(&t)) }
 /// Reaches the drive before it returns: the PC may go down right after. Without a place to write there is no help, but no harm either.
 fn write(n: &Note) {
@@ -118,6 +124,10 @@ pub fn ready() { READY.store(true, SeqCst); if STARTING.load(SeqCst) { let mut n
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn notes_lie_beside_the_program_or_where_they_are_wanted() {
+        assert_eq!(place(Some("/notes".into()), "x.txt"), Some(PathBuf::from("/notes").join("x.txt")));
+        for none in [None, Some(PathBuf::new())] { assert_eq!(place(none, "x.txt"), Some(std::env::current_exe().unwrap().with_file_name("x.txt"))); }
+    }
     #[test] fn a_failed_start_makes_the_next_one_smaller() {
         let mut n = Note::default();
         n.failed(29.0);

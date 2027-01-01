@@ -11,7 +11,14 @@ pub type ProgressCallback = Box<dyn FnMut(usize, usize, bool) + Send>;
 
 #[derive(Default, Clone, Copy)]
 pub struct Stats { pub lookups: u64, pub cold: u64, pub reads: u64, pub swaps: u64, pub cpu_us: u64, pub passes: u64, pub guesses: u64, pub right: u64, /// experts read from the SSD while writing, and how long the GPU waited for them
-    pub ssd: u64, pub ssd_us: u64 }
+    pub ssd: u64, pub ssd_us: u64,
+    /// What was on its way, in bytes: experts read from RAM by the processor while writing; experts and the processor's results sent to the
+    /// card, for prompts too; and what the experts in RAM are to work on, from the card.
+    pub bytes: [u64; 3],
+    /// Where the time of writing went, in ns, by what the thread that answers the GPU was doing. One interval begins where the other ends, so
+    /// they add up: waiting for the GPU inside a pass; calculating experts from RAM (the GPU works on those in VRAM meanwhile); waiting
+    /// for the SSD; from the last layer of a pass to the first of the next (sampling, guessing, launching).
+    pub time: [u64; 4] }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sampling { pub temp: f32, pub top_p: f32, pub min_p: f32, pub top_k: i32, pub seed: u64, pub penalty: Penalty }
@@ -146,8 +153,12 @@ pub trait Engine: Send {
     fn stats(&self) -> Stats;
     fn trust(&self) -> String;
     fn pcie(&self) -> f64;
+    /// GB/s measured at the start: from RAM to the processor, and from RAM to the card. 0: not measured, or no experts.
+    fn paths(&self) -> [f64; 2] { [0.0; 2] }
     fn max_ctx(&self) -> usize;
     fn vram_bytes(&self) -> usize;
+    /// Unique model weight bytes by current location: card, RAM, model file. A RAM copy of a card resident expert counts on the card.
+    fn model_storage(&self) -> [usize; 3];
     fn vram_experts(&self) -> usize;
     fn all_experts(&self) -> usize;
     /// Expert look-ups per token.

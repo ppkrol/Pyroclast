@@ -19,6 +19,8 @@ const MAIL: usize = 16384; // bytes per mail
 /// Threads and groups of kernels whose shape follows from the model's sizes; kernels/qwen4.cpp has the same numbers.
 const GH: u32 = (H / 8) as u32; // threads of a group that goes over the whole width
 const G_LOW: u32 = LOW as u32;
+/// Threads of `p_low1`: it has a second half of waves that unpacks, except on RDNA 2.
+fn low1_threads() -> u32 { if hip::gpu().rdna2() { G_LOW } else { 2 * G_LOW } }
 const G_OUT: u32 = (AH * 8) as u32; // that multiplies a matrix with a column for every output of an attention
 const G_JOIN: u32 = (H / 16) as u32; // or two for every value of the width
 const G_X: u32 = (XM / 4) as u32; // or one for every value of an expert's middle
@@ -82,6 +84,7 @@ const TURNS: bool = false; // the threads calculate one expert after the other
 const FORESEEN: usize = if NEXT { MOE * EXPERTS * 4 + 2 * VT * EXPERTS * 4 } else { 0 };
 const HINT: usize = if NEXT { 12288 } else { 0 }; // where in a mail the guess at the next layer's experts is; 0: there is none
 const SSD_CHUNK: usize = 8192; // the longest chunk of a prompt if some experts stay on the SSD
+const LONG_CHUNK: usize = 32768; // of a long prompt, if there is room: reads faster
 const MAX_PARTS: usize = if NEXT { 20 } else { PARTS }; // of the staging ring while a prompt is read: few experts are missing per layer of the 35B, more parts only take slots away
 const ABATCH: usize = 128; // prompt tokens per attention batch
 const FA_SPLIT: u32 = 8; // parts of the keys of a prompt token, each its own workgroups; kernels know this number too
@@ -247,7 +250,7 @@ impl Engine {
     /// The newest state inside the chunk of `t` tokens that was just read, and how many tokens before the end it belongs.
     fn inside(&self, _: usize) -> Option<(usize, Ptr)> { None }
     fn tokens_after(&self, t: usize) -> usize { t }
-    fn near_next(&mut self, ids: &[u32], _: Option<usize>) { if self.near.on { self.near.next = ids[..ids.len().min(self.opt.chunk)].to_vec(); } }
+    fn near_next(&mut self, ids: &[u32], _: Option<usize>) { if self.near.on { self.near.next = ids[..ids.len().min(self.longest_chunk)].to_vec(); } }
     /// Begins to fetch the rows of the tokens `more`, `skip` of them left out. The other buffer keeps what the GPU reads now.
     fn near_ask(&mut self, more: &[u32], skip: usize) {
         self.near.turn ^= 1;
@@ -860,7 +863,7 @@ pub fn low_test(t: usize) -> Result<(), String> {
             let t0 = Instant::now();
             if new {
                 let a = Squeeze { w: dw, s: ds, x: dx, part, y, t: t as i32, scale: 1.0 };
-                s.launch(module.get("p_low1"), (groups(t, 128), LOW_SPLIT as u32), G_LOW, &a);
+                s.launch(module.get("p_low1"), (groups(t, 128), LOW_SPLIT as u32), low1_threads(), &a);
                 s.launch(module.get("p_low2"), (t as u32, 1), G_LOW, &a);
             } else { s.launch(module.get("p_low"), (groups(t, 128), groups(LOW, 64)), 256, &PMul { w: dw, s: ds, x: dx, y, t: t as i32, k: WIDE as i32, n: LOW as i32, stride: LOW as i32, scale: 0.25, rows: 0 }); }
             s.sync();
@@ -1945,7 +1948,7 @@ impl Scratch {
     fn fixed(v: &mut Vram) -> Scratch {
         Scratch {
             route: v.get(2048), sy: v.get(VT * XM * 4), ey: v.get(VT * KX * XM * 4), sg: v.get(256), hist: v.get(ABATCH * 2048 * 4), meta: v.get(ABATCH * 16), cnt: v.get(ABATCH * 1024),
-            red: v.get(VT * 2048), vocab: v.get(VT * LOGITS * 4), token: v.get(256), past: v.get((1 << 20) * 4 + 4096), place: v.get((16384 + 8) * 8),
+            red: v.get(VT * 2048), vocab: v.get(VT * LOGITS * 4), token: v.get(256), past: v.get((1 << 20) * 4 + 4096), place: v.get((LONG_CHUNK + 8) * 8),
             join: v.get(VT * 2 * WIDE * 4), dst: v.get(VT * WIDE * 4), dkv: v.get((KV_POS + SEEN) * 1024), ..Scratch::default()
         }
     }
@@ -2043,7 +2046,8 @@ impl Engine {
     }
     fn squeeze(&self, m: &Mat, t: usize) {
         let a = Squeeze { w: m.w, s: m.s, x: self.sc.xn, part: self.sc.part, y: self.sc.lo, t: t as i32, scale: m.scale };
-        self.main.launch(if m.q8() { self.k.p_low1 } else { self.k.p_lowh1 }, (groups(t, 128), LOW_SPLIT as u32), G_LOW, &a);
+        let (k, th) = if !m.q8() { (self.k.p_lowh1, G_LOW) } else { (self.k.p_low1, low1_threads()) };
+        self.main.launch(k, (groups(t, 128), LOW_SPLIT as u32), th, &a);
         self.main.launch(self.k.p_low2, (t as u32, 1), G_LOW, &a);
     }
     /// Adds an update to the streams of the tokens from `o` on (if there is one: `e.u`), then normalizes them for `next`.

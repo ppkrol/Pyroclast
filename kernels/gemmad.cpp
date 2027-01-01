@@ -26,6 +26,11 @@
 #define MIX_NO_WORDS
 #define MIX_FEW
 #include "mix.h"
+#include "sample.h"
+#define SIGN_K WIDE
+#define SIGN_X f16
+#define BIG 32
+#include "signs.h"
 
 #ifndef MOE                                                // one for both models
 #include "gemmaeyes.h"
@@ -43,91 +48,27 @@ KERNEL WG(256) void g_enter(EnterArgs a) {
     a.x[a.n + i] = a.whole ? (f16)((const f32*)a.state)[i] : ((const f16*)a.state)[i];
 }
 
-// The draw of a guess, just as the model draws (s_pick) and with the random number it will use there: sorted by their chances, both take what lies
-// at the same place, and where the two agree that is the same token. Tokens with a chance below LEAST are left out.
-// g_top: the best score of 4096 and their sum, g_list: who is worth a look, g_draw: which one it is.
-#define LEAST 0.002f
-#define LISTED 512
-struct DrawArgs { const f32* v; f32* part; u32* list; u32* token; u32* host; f32 inv_temp, top_p, u; i32 top_k; };
-KERNEL WG(256) void g_top(DrawArgs a) {
-    LDS f32 r[8];
-    const int l = tid();
-    f32 v[16], m = -3.4e38f, z = 0;
+// The words that won their 256 rows, in full.
+struct FinalistsArgs { FormatMat m; const u32* best; const f16* x; f32* y; };
+KERNEL WG(32) void g_finalists(FinalistsArgs a) {
+    const int l = tid(), row = (int)__builtin_amdgcn_readfirstlane(a.best[gid()]);
+    const i64 in = row & 127, tile = (i64)(row >> 7) * LANES * 128 + in + (i64)l * 128, sup = (i64)(row >> 7) * (LANES / 8) * 128 + in + (i64)(l >> 3) * 128;
+    const f16x8* x = (const f16x8*)(a.x + l * 32);
+    with_format(a.m.fmt, [&](auto f) {
+        constexpr int F = decltype(f)::FMT;
+        MixRaw o;
+        mix_load<F, false>(o, a.m.w, (i64)a.m.rows * WIDE, tile, sup, 0, 0);
+        const MixScale s = mix_scale<F>(o);
+        f32 v = 0;
 #pragma unroll
-    for (int i = 0; i < 16; ++i) { v[i] = a.v[gid() * 4096 + i * 256 + l]; m = __builtin_fmaxf(m, v[i]); }
-    auto over = [&](f32 o) { m = __builtin_fmaxf(m, o); };
-    over(as_f32(xmask<1>(as_u32(m)))); over(as_f32(xmask<2>(as_u32(m)))); over(as_f32(xmask<4>(as_u32(m)))); over(as_f32(xmask<8>(as_u32(m)))); over(as_f32(swap16(as_u32(m))));
-    if ((l & 31) == 0) r[l >> 5] = m;
-    barrier();
+        for (int e = 0; e < 4; ++e) {
+            f16x2 w[4];
+            mix_eight<F, false>(o, s.signs, e >> 1, e & 1, w, FarBook<F>());
+            const f16x8 u = x[e];
 #pragma unroll
-    for (int i = 0; i < 8; ++i) over(r[i]);
-#pragma unroll
-    for (int i = 0; i < 16; ++i) z += __ocml_exp_f32((v[i] - m) * a.inv_temp);
-    z = lane_sum<32>(z);
-    barrier();
-    if ((l & 31) == 0) r[l >> 5] = z;
-    barrier();
-    if (l) return;
-    z = 0;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) z += r[i];
-    a.part[gid() * 2] = m; a.part[gid() * 2 + 1] = z;
-    if (gid() == 0) a.list[0] = 0;
-}
-DEV void total(const DrawArgs& a, f32& m, f32& z) {
-    m = a.part[0]; z = 0;
-#pragma unroll 1
-    for (int i = 1; i < VOCAB / 4096; ++i) m = __builtin_fmaxf(m, a.part[i * 2]);
-#pragma unroll 1
-    for (int i = 0; i < VOCAB / 4096; ++i) z += a.part[i * 2 + 1] * __ocml_exp_f32((a.part[i * 2] - m) * a.inv_temp);
-}
-KERNEL WG(256) void g_list(DrawArgs a) {
-    f32 m, z;
-    total(a, m, z);
-#pragma unroll 1
-    for (int i = 0; i < 16; ++i) {
-        const u32 t = gid() * 4096 + i * 256 + tid();
-        const f32 v = a.v[t];
-        if (v == m || __ocml_exp_f32((v - m) * a.inv_temp) >= LEAST * z) {
-            const u32 at = __atomic_fetch_add(a.list, 1u, __ATOMIC_RELAXED);
-            if (at < LISTED) a.list[1 + at] = t;
+            for (int i = 0; i < 8; ++i) v += (s.a[e >> 1] * (f32)w[i >> 1][i & 1] - s.c[e >> 1]) * (f32)u[i];
         }
-    }
-}
-KERNEL WG(256) void g_draw(DrawArgs a) {
-    LDS f32 p[LISTED], v[LISTED], before[LISTED], some[8];
-    LDS u32 id[LISTED];
-    const int l = tid(), n = a.list[0] < LISTED ? a.list[0] : LISTED;
-    f32 m, z;
-    total(a, m, z);
-#pragma unroll
-    for (int i = l; i < LISTED; i += 256) if (i < n) { id[i] = a.list[1 + i]; v[i] = a.v[id[i]]; p[i] = __ocml_exp_f32((v[i] - m) * a.inv_temp); }
-    barrier();
-    f32 mine = 0;                                          // the chances of all that count
-#pragma unroll 1
-    for (int i = l; i < n; i += 256) {
-        f32 b = 0;
-        int rank = 0;
-#pragma unroll 1
-        for (int j = 0; j < n; ++j) if (v[j] > v[i] || (v[j] == v[i] && id[j] < id[i])) { b += p[j]; ++rank; }
-        const bool in = rank == 0 || ((a.top_k <= 0 || rank < a.top_k) && b < a.top_p * z);
-        before[i] = in ? b : -1.0f;
-        if (in) mine += p[i];
-    }
-    mine = lane_sum<32>(mine);
-    if ((l & 31) == 0) some[l >> 5] = mine;
-    barrier();
-    if (l) return;
-    f32 all = 0;
-#pragma unroll
-    for (int i = 0; i < 8; ++i) all += some[i];
-    const f32 r = a.u * all;
-    int best = 0;
-    f32 low = -1.0f;
-#pragma unroll 1
-    for (int i = 0; i < n; ++i) if (before[i] <= r && before[i] > low) { low = before[i]; best = i; }
-    a.token[0] = id[best];
-    a.host[1] = as_u32(p[best] / all);
-    __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "");
-    host_store(a.host, id[best]);
+        v = lane_sum<32>(v);
+        if (l == 0) a.y[gid()] = v;
+    });
 }

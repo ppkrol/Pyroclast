@@ -311,6 +311,7 @@ pub struct Engine {
     ferry: Ferry,   // for `copy`, from RAM that is not page-locked
     sc: Scratch,    // what the kernels use now: `small`, or a large one while a prompt is read
     small: Scratch,
+    longest_chunk: usize, // tokens; the buffers in RAM are as large as it needs them
     arena: Ptr,
     arena_len: usize,
     own: usize,          // bytes of VRAM asked for in all
@@ -412,6 +413,9 @@ pub struct Engine {
     cpu_lat: Vec<f32>,
     opt: Options,
     pcie: f64, // microseconds to bring one expert into VRAM
+    ram: f64,  // microseconds the processor takes for one expert with one token, mostly to read it from RAM; 0: not measured
+    sent: AtomicU64, // bytes sent to the card so far, without the results while writing: `Stats::bytes` has those
+    came: AtomicU64, // bytes that came from the card for prompts
     times: [f64; 6], // prefill: wait for routing, plan, launch, cpu, sync, total
     #[allow(dead_code)] near: Near, // Qwen4: rows of its table; NemoChonk: rare words that its draft head may guess
 }
@@ -512,6 +516,10 @@ impl Engine {
 /// explicit `--chunk` overrides the default `SSD_CHUNK` cap (VRAM buffers and `HELD` still bound it).
 fn allow_ssd_chunk(c: usize, chunk_asked: bool) -> bool { chunk_asked || c <= SSD_CHUNK }
 
+/// Tokens of a prompt that go through the model at once, unless --chunk says otherwise or there is no room.
+pub const USUAL_CHUNK: usize = 16384;
+/// How much of the arena the buffers of a long chunk may take together with the chat.
+fn long_room(arena: usize) -> usize { arena / 10 * 7 }
 /// Bytes of RAM besides the model and parked chats, for chunks of `c` tokens and so many checkpoints.
 pub fn besides(c: usize, marks: usize) -> usize { c * (KX * 17 + XI * 6 + XO * 4) + CPU_TASKS * XO * 4 + marks * STATE + (512 << 20) }
 
@@ -556,6 +564,14 @@ impl Engine {
         let buffers = |c: usize| sc.size(c) + lent(&sizes, c);
         let most = if sizes.classes() == 1 { arena_len / 3 } else { arena_len / 20 * 9 };
         while opt.chunk > 256 && buffers(opt.chunk) > most { opt.chunk = if sizes.classes() > 1 && opt.chunk > 8192 { opt.chunk - 4096 } else { (opt.chunk / 2).next_multiple_of(128) }; }
+        // Long prompts go through in larger chunks still, where the card has room for them at that moment, see `chunk_now`. What the longest
+        // chat may be goes by the ordinary ones. In RAM they need a little more, which must be there.
+        let extra = besides(LONG_CHUNK, 0).saturating_sub(besides(opt.chunk, 0));
+        let mut long = !opt.chunk_asked && opt.chunk == USUAL_CHUNK && LONG_CHUNK > USUAL_CHUNK && opt.slots == 1 && opt.kv_spill == 0 && buffers(LONG_CHUNK) <= long_room(arena_len);
+        if let Some(ram) = &mut opt.ram {
+            long &= if SSD_CHUNK >= USUAL_CHUNK { extra <= *ram / 50 } else { *ram >= besides(opt.chunk, opt.checkpoints) + opt.kv_spill + m.places().at(m.all()) + extra };
+            if long { *ram -= extra; }
+        }
         // Experts take most of the RAM. If it is short, some live in VRAM alone; the smaller the buffers of a prompt, the more can.
         let g = (1u64 << 30) as f64;
         let size = m.slot();
@@ -612,6 +628,7 @@ impl Engine {
             return Err(format!("{:.2} GiB of VRAM is left for experts and context, at least {:.2} is needed: the card has {:.1}, the model's other weights take {:.2}, working memory {:.2}, and {:.2} stay free for Windows and other programs.\nClose programs that use the graphics card, or lower --reserve at your own risk.",
                 room as f64 / g, least as f64 / g, total as f64 / g, m.vram as f64 / g, v.total as f64 / g, opt.reserve));
         }
+        let c = if long && c == USUAL_CHUNK { LONG_CHUNK } else { c }; // of the largest chunks there will be
         let own = m.vram + v.total + arena_len;
         let arena = hip::try_malloc(arena_len).map_err(|e| format!("{e}: expert arena of {:.1} GiB", arena_len as f64 / (1u64 << 30) as f64))?;
         let (spill_host, spill_dev) = if plan.win > 0 {
@@ -682,7 +699,7 @@ impl Engine {
             h_ids: co(c.max(64) * 4) as _, h_route: co(c * KX * 4) as _, h_wts: co(c * KX * 4) as _, h_lat: co(c * XI * 2) as _, h_on: co(c * KX) as _, h_cpu: co(c * XO * 4) as _,
             h_groups: co(1 << 20) as _, h_tasks: co(c * KX * 4 + 4096) as _, h_table: co(ALL * 4) as _, flag: co(4096) as _, flag_seq: 0,
             h_adjust: std::ptr::null_mut(), adjust: [0; VT], usual: 0..VOCAB as u32, pictures: vec![], eyes: None, placed: (0, 0, 0),
-            cpu_part: vec![0.0; CPU_TASKS * XO], cpu_lat: vec![0.0; c * XI], opt, pcie: 0.0, times: [0.0; 6], near: Near::new(&m, c), m: Arc::new(m),
+            cpu_part: vec![0.0; CPU_TASKS * XO], cpu_lat: vec![0.0; c * XI], longest_chunk: c, opt, pcie: 0.0, ram: 0.0, sent: AtomicU64::new(0), came: AtomicU64::new(0), times: [0.0; 6], near: Near::new(&m, c), m: Arc::new(m),
         };
         if e.m.store.on_ssd {
             let (m, s) = (e.m.clone(), e.copy);
@@ -701,9 +718,11 @@ impl Engine {
         // only ever copied: ordinary RAM will do if Windows allows no more page-locked RAM
         e.spare = (0..e.opt.checkpoints).map(|_| hip::try_host_alloc(STATE, false).unwrap_or_else(|_| Box::leak(vec![0u8; STATE].into_boxed_slice()).as_mut_ptr())).collect();
         e.main.sync();
+        if e.sizes.classes() > 1 && !hip::card_copies() { eprintln!("  PYROCLAST_CARD_COPIES=off: reading a prompt makes no copies inside the card"); }
         e.pcie = e.time_pcie();
         if e.opt.cpu_pace.is_none() {
             if let (Some((one, many)), Some(usual)) = (e.time_cpu(), e.m.timed()) {
+                e.ram = one;
                 let pace = |us: f64, usual: f64| if (usual * 0.7..usual * 1.4).contains(&us) { 1.0 } else { us / usual };
                 let pace = (pace(one, usual.0), pace(many, usual.1));
                 // a processor like the one `COST` was found on keeps `COST`, which comes from real prompts: 1% faster there
@@ -794,7 +813,7 @@ impl Engine {
     pub fn trust(&self) -> String { self.trust.iter().map(|r| r.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ") }
     /// Of the model's own experts: the draft head's are not counted, as they are not in `all_experts` either.
     pub fn vram_experts(&self) -> usize { self.svc.cache.lock().unwrap().0.table[..MOE * EXPERTS].iter().filter(|&&s| s >= 0).count() }
-    pub fn stats(&self) -> Stats { self.svc.cache.lock().unwrap().1 }
+    pub fn stats(&self) -> Stats { let s = self.svc.cache.lock().unwrap().1; Stats { bytes: [s.bytes[0], s.bytes[1] + self.sent.load(Relaxed), s.bytes[2] + self.came.load(Relaxed)], ..s } }
 
     // ------------------------------------------------------------ expert cache
     /// Puts the best missing experts into empty slots and rewrites the GPU's table. Only with both streams idle.
@@ -929,6 +948,7 @@ impl Engine {
     fn place(&self, e: usize) -> usize { self.sizes.of_class(self.m.class(e)) }
     /// Queues the copy of an expert from RAM into VRAM.
     fn bring(&self, e: usize, to: Ptr) {
+        self.sent.fetch_add(self.m.size(e) as u64, Relaxed);
         if self.m.store.is_locked(e) { self.copy.copy_h2d(to, self.m.expert(e), self.m.size(e)); } else { self.ferry.copy_h2d(&self.copy, to, self.m.expert(e), self.m.size(e)); }
     }
 
@@ -1697,12 +1717,13 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
             let mut st = Stats::default();
             let mut guessed = 0u64;
             let mut last = Instant::now();
+            let mut mark = last; // up to here the time is in `st.time`
             let mut all_helped = 0u64;
             // how many experts of the next layer the processor's caches are filled with while the GPU calculates attention: two thirds of them at most
             let warm = if HINT > 0 { WARM.min(cpu::cache_bytes(pool.two).map_or(4, |c| c * 2 / 3 / m.store.sizes.mean().max(1))) } else { 0 };
             let (mut gap, mut reply, mut colds) = ([0f64; MOE], [0f64; MOE], [0u32; MOE]);
             loop {
-                if !svc.on.load(Acquire) { std::thread::sleep(std::time::Duration::from_micros(200)); continue; }
+                if !svc.on.load(Acquire) { std::thread::sleep(std::time::Duration::from_micros(200)); mark = Instant::now(); continue; }
                 if let Some(s) = svc.reset.lock().unwrap().take() { step = s as u64 - 1; svc.done.store(s, Release); }
                 let want = step as u32 + 1;
                 if want == svc.target.load(Acquire) {
@@ -1730,10 +1751,13 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
                         if r.2[j] < 0 { cold[nc] = (mi * EXPERTS + r.0[j] as usize, r.1[j], t); nc += 1; }
                         else if r.2[j] >= FROM_RAM { helped += 1; }
                     }
-                    if nc > before { lat[t] = mail(t).lat; } // out of uncached-for-the-GPU memory into L1
+                    if nc > before { lat[t] = mail(t).lat; st.bytes[1] += (XO * 4) as u64; } // out of uncached-for-the-GPU memory into L1
                 }
+                st.bytes[2] += (batch * XI * 4) as u64;
+                let (mut asked, mut drive) = (None, std::time::Duration::ZERO); // when the CPU began, and how long it waited for the SSD
                 if nc > 0 {
                     let t0 = Instant::now();
+                    asked = Some(t0);
                     let (ip, pp) = (inter.as_mut_ptr() as usize, part.as_mut_ptr() as usize);
                     let (per, pieces) = (maths::PARTS, m.pieces(mi));
                     // Tokens that share an expert share one read of it from RAM: `of[u]` lists the entries of expert u.
@@ -1748,6 +1772,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
                         o.2 += 1;
                     }
                     st.reads += nu as u64;
+                    st.bytes[0] += (nu * m.store.sizes.mean()) as u64;
                     // those the SSD has to deliver come last: the others are calculated meanwhile
                     let mut late = 0;
                     if m.store.on_ssd {
@@ -1764,6 +1789,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
                                 if svc.lost.load(Relaxed) || t.elapsed() > crate::fetch::PATIENCE { svc.lost.store(true, Release); break; }
                                 std::thread::yield_now();
                             }
+                            drive += t.elapsed();
                         }
                     }
                     let (cold, lat, of) = (&cold, &lat, &of);
@@ -1779,7 +1805,9 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
                         let t = Instant::now();
                         while of.iter().any(|o| !m.store.has(o.0)) { if svc.lost.load(Relaxed) || t.elapsed() > crate::fetch::PATIENCE { svc.lost.store(true, Release); break; } std::hint::spin_loop(); }
                         st.ssd += nu as u64;
-                        st.ssd_us += t.elapsed().as_micros() as u64;
+                        let t = t.elapsed();
+                        st.ssd_us += t.as_micros() as u64;
+                        drive += t;
                         if svc.lost.load(Acquire) { break; }
                     }
                     // One job for both layers: where an expert's first is done its second can begin, while others are still at their first.
@@ -1824,7 +1852,13 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
                     st.cpu_us += t0.elapsed().as_micros() as u64;
                 }
                 else if HINT > 0 && m.store.on_ssd && mi + 1 < MOE { look_ahead(&svc, &m.store, mails, mi, want, batch, &|_| false); }
-                reply[mi] = now.elapsed().as_secs_f64();
+                let end = Instant::now();
+                reply[mi] = (end - now).as_secs_f64();
+                let asked = asked.unwrap_or(end);
+                st.time[if mi == 0 { 3 } else { 0 }] += (asked - mark).as_nanos() as u64;
+                st.time[1] += (end - asked).saturating_sub(drive).as_nanos() as u64;
+                st.time[2] += drive.as_nanos() as u64;
+                mark = end;
                 colds[mi] = nc as u32;
                 st.lookups += (KX * batch) as u64;
                 st.cold += nc as u64 + helped;
@@ -1841,6 +1875,8 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
                     if let Some(h) = &mut c.counted { h.tokens += batch as f32; for &e in &used { h.uses[e as usize] += 1.0; } }
                     if m.store.on_ssd { order(c, &m.store); }
                     s.lookups += st.lookups; s.cold += st.cold; s.reads += st.reads; s.cpu_us += st.cpu_us; s.ssd += st.ssd; s.ssd_us += st.ssd_us;
+                    for (a, b) in s.bytes.iter_mut().zip(st.bytes) { *a += b; }
+                    for (a, b) in s.time.iter_mut().zip(st.time) { *a += b; }
                     st = Stats::default();
                     used.clear();
                     let mut l = svc.line.lock().unwrap();
@@ -2341,6 +2377,8 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
             let i = (0..self.parked.len()).min_by_key(|&i| self.parked[i].used).unwrap();
             self.parked.remove(i);
         }
+        // the checkpoints are in RAM already: other cores copy them while the context comes from the card
+        let marks: Vec<_> = keep.iter().map(|m| (m.pos, m.base, m.buf as usize)).map(|(pos, base, at)| std::thread::spawn(move || (pos, base, unsafe { std::slice::from_raw_parts(at as *const u8, STATE) }.to_vec()))).collect();
         let kv = if self.win > 0 {
             let (idx, full) = (blocks * self.kv_idxb, blocks * self.kvkvb);
             let mut v = vec![0u8; idx + full];
@@ -2359,8 +2397,8 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
             }
             v
         } else { grab(self.main, self.kv_end - n as Ptr, n) };
-        let marks = keep.iter().map(|m| (m.pos, m.base, unsafe { std::slice::from_raw_parts(m.buf, STATE) }.to_vec())).collect();
         let state = grab(self.main, self.state[self.ring], STATE);
+        let marks = marks.into_iter().map(|m| m.join().expect("a copy in RAM")).collect();
         self.clock += 1;
         self.parked.push(Parked { tokens: self.tokens.clone(), kv, state, marks, used: self.clock, streaming: self.win > 0, kvb: self.kvb, kvkvb: self.kvkvb, idxb: self.kv_idxb });
         true
@@ -2513,9 +2551,16 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
         self.main.record(self.lat_ready);
         self.back.wait_event(self.lat_ready);
         self.back.copy_d2h(self.h_lat as *mut u8, self.sc.lat, t * XI * 2);
+        self.came.fetch_add((t * XI * 2) as u64, Relaxed);
         self.back.record(self.lat_copied);
     }
 
+    /// The largest chunk for the next `left` tokens of a prompt: a long one if that leaves enough room for experts beside the chat.
+    fn chunk_now(&self, left: usize) -> usize {
+        if left <= self.opt.chunk || self.longest_chunk <= self.opt.chunk { return self.opt.chunk; }
+        let kv = (self.tokens.len() + left.min(self.longest_chunk)).div_ceil(KV_POS) * self.kvb;
+        if self.small.size(self.longest_chunk) + lent(&self.sizes, self.longest_chunk) + kv <= long_room(self.arena_len) { self.longest_chunk } else { self.opt.chunk }
+    }
     /// Reads tokens in chunks; `logits` also gets the logits of every position from the given one on (for checks; slow).
     pub fn prefill(&mut self, ids: &[u32], mut logits: Option<(usize, &mut dyn FnMut(&[f32]))>) {
         self.wait_service();
@@ -2531,7 +2576,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
             // a chunk also ends where a checkpoint is wanted
             let (now, end) = (self.tokens.len(), self.tokens.len() + ids.len() - at);
             let split = self.splits.iter().copied().filter(|&s| s >= now + 512 && s < end).min().map(|s| s - now);
-            let t = self.uncut(now, (ids.len() - at).min(self.opt.chunk).min(split.unwrap_or(usize::MAX)));
+            let t = self.uncut(now, (ids.len() - at).min(self.chunk_now(ids.len() - at)).min(split.unwrap_or(usize::MAX)));
             self.ring_of(PARTS); // gives the borrowed slots back first: the room for this chunk may come out of them
             self.prompt_room(t);
             // at most an eighth of the experts in VRAM, and no more than a layer streams
@@ -2579,6 +2624,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
         self.stage_bufs = [0, 0];
         let next = (self.tokens.len() + 1).min(self.limit());
         self.fit_kv(next);
+        if self.ending { self.mark(false); } // now, not behind the experts that are about to come in
         self.rebalance((ids.len() / 16).min(1200));
         self.times[5] += t0.elapsed().as_secs_f64();
     }
@@ -2587,7 +2633,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
     fn floor(&self) -> Ptr { self.arena + (self.arena_len - (self.others() + self.chats[self.cur].held) * self.kvb - self.lasting.1) as Ptr }
     /// Makes room for `t` more positions and for the buffers to read them with.
     fn prompt_room(&mut self, t: usize) {
-        let c = t.next_multiple_of(SUB).min(self.opt.chunk);
+        let c = t.next_multiple_of(SUB).min(self.longest_chunk);
         let (pos, size) = (self.tokens.len() + t, self.small.size(c));
         self.main.sync();
         let blocks = pos.div_ceil(KV_POS).max(1);
@@ -2738,6 +2784,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
     /// The CPU's share of a layer's experts, largest first.
     fn cpu_share(&mut self, t: usize, lay: usize, cold: &[usize], start: &[u32; EXPERTS + 1], tasks: &[u32]) {
         if cold.is_empty() { return; }
+        self.sent.fetch_add((t * XO * 4) as u64, Relaxed);
         let of = |e: usize| &tasks[start[e] as usize..start[e + 1] as usize];
         let on = unsafe { std::slice::from_raw_parts_mut(self.h_on, t * KX) };
         let mut at = vec![u32::MAX; t * KX]; // pair -> its output in cpu_part
@@ -2798,7 +2845,11 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
         let lay = mi * EXPERTS;
         let keep = (1.0 - 1.0 / 160.0f32).powi(t as i32);
         c.idle.clear();
-        for e in 0..EXPERTS { c.heat[lay + e] = c.heat[lay + e] * keep + (1.0 - keep) * count(e) as f32 / t as f32; if count(e) > 0 { c.last[lay + e] = c.pass; } }
+        // Of a long chunk only the last part counts, as if it had been read in usual ones: what a text began with says little about what comes.
+        let recent = t.min(USUAL_CHUNK);
+        let mut uses = [0u32; EXPERTS];
+        for &e in &route[(t - recent) * KX..] { uses[e as usize] += 1; }
+        for e in 0..EXPERTS { c.heat[lay + e] = c.heat[lay + e] * keep + (1.0 - keep) * uses[e] as f32 / recent as f32; if count(e) > 0 { c.last[lay + e] = c.pass; } }
         if self.last_chunk {
             // What comes next resembles the end of the prompt more than its average.
             let d = 1.0 - 1.0 / 300.0f32;
@@ -2943,7 +2994,7 @@ if ahead > 0 || self.step_by_step() { self.pace[0].1 += 0.03 * (now.min(SLOW) - 
         let mut main_copied = 0u32;
         let n_last = parts.len().saturating_sub(ring);
         let cand: usize = parts[n_last..].iter().map(|x| x.1.len()).sum::<usize>() + coming.len();
-        if cand > 0 && (idle.len() > cand || classes) {
+        if cand > 0 && (idle.len() > cand || classes) && (!classes || hip::card_copies()) {
             if idle.len() > cand { idle.select_nth_unstable_by(cand, |a, b| a.0.total_cmp(&b.0)); idle.truncate(cand); }
             idle.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut cs: Vec<(f32, usize, usize, usize)> = vec![];
@@ -3020,8 +3071,18 @@ impl crate::run::Engine for Engine {
     fn stats(&self) -> Stats { Engine::stats(self) }
     fn trust(&self) -> String { Engine::trust(self) }
     fn pcie(&self) -> f64 { self.pcie }
+    fn paths(&self) -> [f64; 2] { [self.ram, self.pcie].map(|us| if us > 0.0 { self.m.store.sizes.mean() as f64 / us / 1e3 } else { 0.0 }) }
     fn max_ctx(&self) -> usize { Engine::max_ctx(self) }
     fn vram_bytes(&self) -> usize { self.own }
+    fn model_storage(&self) -> [usize; 3] {
+        let cache = self.svc.cache.lock().unwrap();
+        let mut out = [self.m.vram, self.m.host, self.m.ssd_bytes()];
+        for e in 0..self.m.all() {
+            let at = if cache.0.table[e] >= 0 { 0 } else if self.m.store.has(e) { 1 } else { 2 };
+            out[at] += self.m.size(e);
+        }
+        out
+    }
     fn vram_experts(&self) -> usize { Engine::vram_experts(self) }
     fn all_experts(&self) -> usize { MOE * EXPERTS }
     fn lookups(&self) -> usize { MOE * KX }

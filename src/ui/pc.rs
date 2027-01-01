@@ -216,7 +216,8 @@ mod imp {
         let d = crate::hip::rocm_dir()?;
         ["lib", "lib64", "bin"].iter().flat_map(|l| std::fs::read_dir(d.join(l)).into_iter().flatten().flatten()).map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("libamdhip64.so")))
     }
-    pub fn other_runtime() -> Option<PathBuf> { None }
+    /// The one a distribution installs among its own libraries.
+    pub fn other_runtime() -> Option<PathBuf> { ["/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib"].iter().flat_map(|d| ["libamdhip64.so.7", "libamdhip64.so"].map(|n| Path::new(d).join(n))).find(|p| p.exists()) }
     /// ROCm talks to the card through this file, which often belongs to a group of its own.
     pub fn may_use_card() -> Result<(), String> {
         match std::fs::OpenOptions::new().read(true).write(true).open("/dev/kfd") {
@@ -315,7 +316,7 @@ pub fn checks(folders: &[PathBuf], store: &Path) -> Vec<Check> {
             let version = std::fs::read_to_string(at.join(".info").join("version")).map_or(String::new(), |v| format!("ROCm {}, ", v.trim()));
             Check::new("ROCm libraries", Good, format!("{version}{}", at.display()), "")
         }
-        (None, Some(p)) => Check::new("ROCm libraries", Good, format!("the graphics driver's own, {}", p.display()), ""),
+        (None, Some(p)) => Check::new("ROCm libraries", Good, format!("{}, {}", if cfg!(windows) { "the graphics driver's own" } else { "the system's own" }, p.display()), ""),
         _ => Check::new("ROCm libraries", Bad, "They were not found.", wants),
     });
     // the same as cpu::choose, without choosing

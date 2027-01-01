@@ -1,4 +1,4 @@
-// DeepSeek V4.1 Flash, with experts of 1.6 to 3.1 bits.
+// DeepSeek V4.1 Flash, with routed experts in the formats listed in raw::ALL.
 pub mod args;
 pub mod chat;
 pub mod experts;

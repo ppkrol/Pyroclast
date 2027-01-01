@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Pyroclast: a from-scratch inference engine in Rust (no crates) with HIP C++ kernels, written for three
-models, NemoChonk Nano 95B A7B (MXFP4_MOE), Qwen4 35B-A3B (UD-Q8_K_XL and UD-Q4_K_XL) and Muse Glimmer 1.5 30B (Q4_K_M), on one Radeon with RDNA 2, 3 or 4. Developed and tested on one PC with Windows;
-the Linux version (docs/LINUX-PORT.md) and RDNA 2 (docs/bench-results/2026-12-22-rx-6800-xt) were tested by others. Every other number comes from this PC:
+Pyroclast: a from-scratch inference engine in Rust (no crates) with HIP C++ kernels, written for six
+families of models, NemoChonk Nano 95B A7B, Qwen4 35B-A3B, Qwen3.8-Flash-Next, DeepSeek V4.1 Flash, Muse Glimmer 1.5 30B and Gemma 4 (26B-A4B and 31B), with their finetunes in the common formats, on one Radeon with RDNA 2, 3 or 4. Developed and tested on one PC with Windows;
+the Linux version (docs/LINUX-PORT.md) and all other cards were tested by others (docs/HARDWARE.md, docs/benchmarks/community.md). Every other number comes from this PC:
 Radeon RX 7900 XTX, Ryzen 9 9950X3D, 96 GB RAM.
 See [README.md](README.md) and [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -10,8 +10,8 @@ Layout:
 
 - `src/main.rs` commands: `serve`, `chat`, `bench`, `logits`, `check`, `same`, `tune`, `profile`,
   `tokens`, `see`, `hear`, `probe`, `prompt`, `gdn-test`, `attn-test`, `tiles-test`, `search-test`, `nv-test`, `kv-test`, `iq-test`
-- `src/engine.rs` the engine (prefill/decode, expert cache, draft guessing), shared by NemoChonk and Qwen4: it is included by
-  `src/nemochonk/mod.rs` and `src/qwen4/mod.rs`. Each of these folders holds what is the model's own: `model.rs` shapes and weight
+- `src/engine.rs` the engine (prefill/decode, expert cache, draft guessing), shared by all models with experts: it is included by
+  the `mod.rs` of `src/nemochonk/`, `src/qwen4/`, `src/flash/` (Qwen3.8-Flash-Next, with most of Qwen4's code), `src/deepseek/` and `src/gemma/moe/`. Each of these folders holds what is the model's own: `model.rs` shapes and weight
   loading, `graph.rs` what a pass launches on the GPU, `experts.rs` the experts on the CPU, their maths
   twice: `avx512.rs` and `avx2.rs`, chosen at the start (`src/cpu.rs`)
 - `src/source.rs` texts to guess from besides the chat (`Lookup::ready` in `engine.rs`): files with numbered lines without the numbers, for NemoChonk also as a
@@ -20,6 +20,7 @@ Layout:
   With 7 or 8 its kernels spill registers, and a pass costs more per token than with 6. Tests must not assume that `VT` divides anything
 - `src/muse/` Muse Glimmer: a dense model that lies in VRAM as a whole, so it has an engine of its own (`engine.rs`), its draft model
   (`draft.rs`), chat layout (`chat.rs`), several chats at once (`chats.rs`) and picture reader (`eyes.rs`). Kernels: `kernels/muse.cpp`, `kernels/museeyes.h`
+- `src/gemma/dense/` Gemma 4 31B, dense as well, with an engine of its own; what both Gemma models share is in `src/gemma/`. Kernels: `gemma`, `gemmax`, `gemmad`, `gemmadx`
 - `src/minicpm/` MiniCPM-o 5.5 (`general.architecture` qwen35moe): text, pictures, recordings, and spoken answers (`voice/`). It has the sizes of Qwen4 35B-A3B, so it takes the loader (`Sort::Any`), the experts and the kernels `qwen4a` of Qwen4 as they are,
   and a small second module beside them, `kernels/minicpm.cpp`: words, a plain residual stream, an attention over the whole chat (`attend` of `gattn.h`), and the end of the linear attention, whose gates go through silu and not sigmoid.
   Its tokens are Qwen's, so only the architecture tells the two apart (`Family::MiniCpm`). It has no draft model and only thinks if asked to. Its scores against llama.cpp: `docs/bench-results/2026-12-31-minicpm-o-text`
@@ -68,17 +69,19 @@ Layout:
 - `src/server.rs` OpenAI-compatible HTTP server (`/v1/chat/completions`, `/health`, `/stats`, `/props`);
   `src/prompt.rs` chat layout and tool calls; `src/tok.rs` tokenizer; `src/json.rs` JSON
 - `src/ui/` the page in the browser (`pyroclast ui`): it loads no model and never touches the card. `mod.rs` serves it and refuses everybody but the
-  page itself; `keeper.rs` the engine as a child process; `watch.rs` what `/health`, `/stats` and `/metrics` say; `hub.rs` the search on Hugging Face, what belongs to a download, and the list of models a first start picks from; `jobs.rs` the queue of downloads; `fetch.rs` loads files through `curl` and checks them; `chats.rs` keeps the chats, one file each; `connect.rs` writes our section of opencode's settings, and must never change anything else in that file; `models.rs` finds GGUF files, and its
-  `check` alone decides from the header whether one can run; `web.rs` searches the internet and opens pages for the chat: only if the user has switched it on, and never an address in a private network; `remove.rs` deletes a model: only what the page has shown before, and all of it or nothing; `sensors.rs` reads the card and the processor, `insight.rs` says what limits the speed,
+  page itself. `serve --ui` (`front`) is the same program on the server's address: it answers what belongs to the page and hands everything else on to the engine, unchanged, so `welcome` in `server.rs` still decides who may ask
+  that, and `invited` who may use the page. With it LAN access opens that program's own ports (`switch_ports`), never the engine's (`behind`), and nothing under `/_pyroclast/` is handed on: to the engine everybody would seem to be on this PC.
+  New paths of the engine must not begin with `/api/` or be a file of the page. `login.rs` asks for the key of `--api-key` (`src/key.rs`; for the API `knows` in `server.rs` does) before anything of the page is answered; `keeper.rs` the engine as a child process; `watch.rs` what `/health`, `/stats` and `/metrics` say; `hub.rs` the search on Hugging Face, what belongs to a download, and the list of models a first start picks from; `jobs.rs` the queue of downloads; `fetch.rs` loads files through `curl` and checks them; `chats.rs` keeps the chats, one file each; `connect.rs` writes our section of opencode's settings, and must never change anything else in that file; `models.rs` finds GGUF files, and its
+  `check` alone decides from the header whether one can run; `web.rs` searches the internet and opens pages for the chat: only if the user has switched it on, and never an address in a private network; `remove.rs` deletes a model: only what the page has shown before, and all of it or nothing; `sensors.rs` reads the card, the processor and what goes to and from the drive, `history.rs` adds up over all runs of a model what its time went into and says what limits the speed, `insight.rs` warns of what slows it down right now,
   `settings.rs` has the options. `page/` is built into the program; nothing is loaded from elsewhere. `page/live.js` is all that belongs to talking with MiniCPM-o (conversations, recordings, spoken answers); it comes before `chat.js`. The conversation is a WebSocket
-  to `/api/live`, which `converse` in `mod.rs` hands on to the engine's `/v1/realtime`: as the only GET that starts something it wants an Origin. The microphone's worklet is a file, `mic.js`, so that the page's rules need no `blob:`. MiniCPM-o's helpers (`minicpm::is_helper`) lie in folders beside it and are no models. Without a card: set
+  to `/api/live`, which `converse` in `mod.rs` hands on to the engine's `/v1/realtime`: as the only GET that starts something it wants an Origin. With `serve --ui` programs reach `/v1/realtime` at the page's address, through `bridge`: `relay` hands on an answer, not a conversation. Both carry the key of `--api-key` to the engine, and end when LAN access is switched off. The microphone's worklet is a file, `mic.js`, so that the page's rules need no `blob:`. MiniCPM-o's helpers (`minicpm::is_helper`) lie in folders beside it and are no models. Without a card: set
   `PYROCLAST_UI_ENGINE` to another program that answers like the engine
 - `src/grammar.rs` answers that must be JSON (schema to byte rules); `src/picture.rs` pictures: opening, cutting up, the picture reader
 - `kernels/formats.h` the formats of files in which every matrix has another one, for `mix.h` (Muse) and `iqn.h` (NemoChonk with i-quants: `nemochonk.cpp` with `-DIQ`, `nemochonki`; with `-DIQ -DMORE`, `nemochonkm`, for files that also have experts in K-formats, Q8_0, IQ4_XS or MXFP4).
   `iqn.h` has the same functions for these files as `anyn.h` and `anyx.h` for those with `-DANY`
 - `kernels/nemochonk.cpp`, `kernels/qwen4.cpp` (sharing `gemv.h`, `gemm.h`, `tiles.h`, `sample.h`; compiled five times: 8-bit files, `-DK4`
   4-bit files, `-DK4 -DK3` 3-bit files, `-DK4 -DKM` files with mixed experts (Qwen4 Unbound), `-DNV4` NVFP4 files, `-DIQ` files with i-quants, `-DK4 -DANY -DMORE` finetunes and other files in any common formats, see `kernels/any.h`; with `-DNEXT` Qwen3.8-Flash-Next: `-DK4` for UD-Q4_K_XL, `-DK4 -DANY -DMORE` for all others), `kernels/probe.cpp` HIP kernels, compiled by `build.rs` with the ROCm 10.2 in `..\rocm-10.2`
-  (override with `PYROCLAST_ROCM`; without that folder also what `HIP_PATH` or `ROCM_PATH` name) once per chip: RDNA 2 (gfx1030 to 1032), 3 (gfx1100 to 1103), 3.5 (gfx1150 to 1153), 4 (gfx1200, 1201).
+  (override with `PYROCLAST_ROCM`; without that folder also what `ROCM_PATH` or `HIP_PATH` name; `HIPCXX`, `HIP_DEVICE_LIB_PATH` and `GPU_TARGETS` count too, see docs/DEVELOPMENT.md) once per chip: RDNA 2 (gfx1030 to 1032), 3 (gfx1100 to 1103), 3.5 (gfx1150 to 1153), 4 (gfx1200, 1201).
   `src/hip.rs` picks the card and its code. What differs on RDNA 4 is behind `RDNA4` in `kernels/prelude.h`,
   what replaces the matrix units on RDNA 2 behind `RDNA2` (`mmuls`)
 - `PYROCLAST_KERNELS` (like `PYROCLAST_CHIPS`) builds only the named kernel variants; the others are embedded empty and `Module::load` refuses them with a message naming the included ones.
@@ -118,7 +121,7 @@ Rules of the road:
   A full-precision reference must cover every format of the file: see `llama-exact.patch` in `2026-12-22-qwen4-3bit`.
   Their readers must give the weights gguf-py gives (`iq::tests::real_files` with `tools/gguf_weights.py`), their kernels what `iq.rs` computes
   (`iq-test`). A kernel must never spread the bits of a codebook entry with a product: its copies overlap and carry (`iq_two`, `iq_three`).
-- NemoChonk with i-quants was tested on one PC (RX 7900 XTX, Ryzen 7 5800X3D, 64 GB of RAM, Windows) with one file, IQ3_S, and `iq512.rs` on another with a Ryzen 7 7800X3D
+- NemoChonk with i-quants was made on one PC (RX 7900 XTX, Ryzen 7 5800X3D, 64 GB of RAM, Windows) with one file, IQ3_S (others have run IQ2_S, IQ2_XXS and IQ3_XXS since), and `iq512.rs` on another with a Ryzen 7 7800X3D
   (`docs/bench-results/2026-12-30-nemochonk-iq-avx512`). `iq-test` compares the card's kernels with f64.
   A kernel gets group memory for every tile it declares, used or not: with one tile for Q8 and one for the other formats, half as many groups ran side by side and
   even Q8 took twice as long. In Rust, a `const fn` in a hot loop may stay a call (`const { }` around it prevents that).
@@ -129,7 +132,7 @@ Rules of the road:
   elsewhere need `d_sums` first, or the scores are wrong without any warning: `check` shows it. `PYROCLAST_STAMPS=1` with `bench` or `tune` prints the GPU's time per step of an answer.
 - With the INT4 files of Muse Glimmer one check of the server test fails ("context grows while writing"): the model repeats the list instead of counting, and full
   precision prefers that too (`docs/bench-results/2026-12-22-muse-int4`).
-- Only the RX 7900 XTX is tested here, and an RX 6800 XT by its owner. Never claim that another card works, or how fast it is, without a run on that card.
+- Only the RX 7900 XTX is tested here, other cards by their owners (docs/HARDWARE.md says which, and with what). Never claim that another card works, or how fast it is, without a run on that card.
 - After changing a kernel, check that it still fits into the registers: `llvm-readelf --notes FILE.co` must show `.vgpr_spill_count: 0`. Values the compiler
   keeps in memory made one prompt kernel take four times as long, without any warning. `PYROCLAST_STAMPS=1` with `bench` shows the GPU's time per step.
 - Do not open another HIP stream without need, and take one that is there instead: all streams share a few hardware queues, and one more changes which of them share.
@@ -201,7 +204,7 @@ Rules of the road:
 `version` in `Cargo.toml` is the only place the program takes it from (`--version`, the first line at the start, `/health`). Before 1.0 the second
 number rises when something gets faster, new or different, the third for corrections. For a new version, in this order:
 
-1. Raise `version` in `Cargo.toml`, build, run the checks (unit tests, `check`, `same`, `tools/server_test.py` with both models).
+1. Raise `version` in `Cargo.toml`, build, run the checks (unit tests, `check`, `same`, `tools/server_test.py` with every model the change can touch).
 2. `python tools/version_bench.py --models DIR`: BetterBench `--quick` with every model file, two to seven minutes each, to `docs/bench-results/vX.Y.Z`.
    `--only NAME,NAME` if a change cannot touch the others: the charts then keep their last run.
    Same PC, same power limit, same settings as the version before, or say so on the page.

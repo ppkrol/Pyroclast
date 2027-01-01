@@ -51,7 +51,11 @@ DEV u32 fp4_bytes(u32 c) {
     return (v ^ ((neg << 8) - neg)) + neg;
 }
 // The size of four FP4 codes' scale: E4M3 without a sign.
-DEV f32 e4m3_value(u32 b) { const u32 a = b & 127u; return a < 8u ? (f32)a * (1.0f / 512.0f) : as_f32((a << 20) + 0x3C000000u); }
+DEV f32 e4m3_value(u32 b) {
+    const u32 a = b & 127u;
+    const f32 hi = as_f32((a << 20) + 0x3C000000u), lo = (f32)a * (1.0f / 512.0f);
+    return a < 8u ? lo : hi;
+}
 DEV u32 e4m3_code(f32 v) { return v < 0.015625f ? (u32)(v * 512.0f) : (as_u32(v) - 0x3C000000u) >> 20; }
 
 // The sums over the 32 lanes of 32 numbers at once: lane i gets that of v[i]. 31 moves instead of 160.
@@ -86,11 +90,11 @@ DEV void rotate(f32& a, f32& b, Turn t) { const f32 x = a * t.c - b * t.s, y = a
 static constexpr int ALL_WORDS = 129280, A_F8 = 43;
 DEV bool is_tagged(const void* w) { return ((u64)w & 255u) != 0; }
 DEV AnyM tagged(const u8* w) { const int f = (int)((u64)w & 255u); return {w - f, f}; }
-// `gemm` with such a matrix of `rows` rows, with TWO with gate and up, which lie one after the other. bf16 keeps its smallest numbers.
-template <bool TWO, int TW, int NW, int KS, class RowAt, class M, class XRow> DEV void gemm_any(M& m, const u8* w, int K, int r0, i64 rows, int cnt, XRow x, Acc<4, 4>& c, RowAt at) {
+// Calls mul(format, weights, rows, at_row) for such a matrix, and undoes the factor of bf16.
+template <bool TWO, class RowAt, class Mul> DEV void any_matrix(const u8* w, int K, int r0, i64 rows, Acc<4, 4>& c, RowAt at, Mul mul) {
     const AnyM a = tagged(w);
     if (a.f == A_BF16) {
-        gemm<BFW, TW, NW, 4, 4, KS>(m, a.w, 0, K, r0, (int)(TWO ? 2 * rows : rows), cnt, x, c, 0, at);
+        mul(FormatOf<BFW>{}, a.w, (int)(TWO ? 2 * rows : rows), at);
 #pragma unroll
         for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -98,7 +102,15 @@ template <bool TWO, int TW, int NW, int KS, class RowAt, class M, class XRow> DE
         return;
     }
     const AnyM b = {TWO ? a.w + any_size(a.f, rows * K) : a.w, a.f};
-    gemm<ANYT, TW, NW, 4, 4, KS>(m, a.w, 0, K, r0, (int)rows, cnt, x, c, 0, AnyRows<TWO, false>{a, b, rows, K, r0});
+    mul(FormatOf<ANYT>{}, a.w, (int)rows, AnyRows<TWO, false>{a, b, rows, K, r0});
+}
+// `gemm` with such a matrix of `rows` rows, with TWO with gate and up, which lie one after the other. bf16 keeps its smallest numbers.
+// With two tiles in `m` it is `gemm_roles`.
+template <bool TWO, int TW, int NW, class RowAt, int KS, class XRow> DEV void gemm_any(Tile<TW * 64, NW * 64, KS>& m, const u8* w, int K, int r0, i64 rows, int cnt, XRow x, Acc<4, 4>& c, RowAt at) {
+    any_matrix<TWO>(w, K, r0, rows, c, at, [&](auto f, const u8* w, int rows, auto at) { gemm<decltype(f)::FMT, TW, NW, 4, 4, KS>(m, w, 0, K, r0, rows, cnt, x, c, 0, at); });
+}
+template <bool TWO, int TW, int NW, class RowAt, int KS, class XRow> DEV void gemm_any(Tile<TW * 64, NW * 64, KS> (&m)[2], const u8* w, int K, int r0, i64 rows, int cnt, XRow x, Acc<4, 4>& c, RowAt at) {
+    any_matrix<TWO>(w, K, r0, rows, c, at, [&](auto f, const u8* w, int rows, auto at) { gemm_roles<decltype(f)::FMT, TW, NW, 4, 4, KS>(m, w, 0, K, r0, rows, cnt, x, c, at); });
 }
 #endif
 
@@ -509,35 +521,48 @@ template <int T> DEV void gates(const GateArgs& a) {
 PER_T(MULS)
 // The same for prompts: x is f16, results lie `stride` numbers apart per token. `rows`: see GemmArgs.
 struct PMulArgs { const u8* w; const f16* x; f32* y; i32 T, K, N, stride, rows, pad; };
-// ROWS: 128 with TW = 4 (256 tokens a group, 128 rows: the weights are unpacked half as often per token), or 256 with
-// TW = 2 for the kernels named _tall, which fetch the inputs half as often.
-template <int FMT, int ROWS = 128, int TW = 4> DEV void pmul(const PMulArgs& a, const u8* s, f32 scale) {
-    LDS Tile<TW * 64, ROWS, 32> m;
-    const int t0 = (a.rows ? gidy() : gid()) * TW * 64, r0 = (a.rows ? gid() : gidy()) * ROWS;
-    Acc<4, 4> c;
+// Columns that the waves with two roles take at a time. With all formats in one kernel 64 would not leave enough registers.
 #ifdef MORE
-    if (is_tagged(a.w)) { gemm_any<false, TW, ROWS / 64, 32>(m, a.w, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c, SameRow{}); scale = 1.0f; } else
+static constexpr int ROLE_COLUMNS = 32;
+#else
+static constexpr int ROLE_COLUMNS = 64;
 #endif
-    gemm<FMT, TW, ROWS / 64, 4, 4, 32>(m, a.w, s, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c);
-    gemm_out<TW, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * scale; });
-}
-KERNEL WG(256) void p_mul_q8(PMulArgs a) { pmul<Q8>(a, a.w + (i64)a.N * a.K, 1.0f); }
-KERNEL WG(256) void p_mul_b(PMulArgs a) { pmul<BFW>(a, 0, 0.0625f); }
-KERNEL WG(256) void p_mul_k(PMulArgs a) { pmul<KR5>(a, 0, 1.0f); }
-KERNEL WG(256) void p_mul_k_tall(PMulArgs a) { pmul<KR5, 256, 2>(a, 0, 1.0f); }
-template <int ROWS, int TW> DEV void pouta(const PMulArgs& a) {      // y is f16 here
-    LDS Tile<TW * 64, ROWS, 32> m;
-    const int t0 = (a.rows ? gidy() : gid()) * TW * 64, r0 = (a.rows ? gid() : gidy()) * ROWS;
+// TW x 64 tokens and NW x 64 rows a group. ROLES: half of the waves unpack while the others multiply: `gemm_roles`.
+template <int FMT, int TW, int NW, bool ROLES, class XRow, class Store> DEV void pmul_tile(const PMulArgs& a, const u8* s, int K, int r0, int cnt, XRow x, Store store) {
     Acc<4, 4> c;
+    if constexpr (ROLES) {
+        LDS Tile<TW * 64, NW * 64, ROLE_COLUMNS> m[2];
+#ifdef MORE
+        if (is_tagged(a.w)) gemm_any<false, TW, NW>(m, a.w, K, r0, a.N, cnt, x, c, SameRow{}); else
+#endif
+        gemm_roles<FMT, TW, NW, 4, 4, ROLE_COLUMNS>(m, a.w, s, K, r0, a.N, cnt, x, c);
+        if (multiplies(TW * NW * 32)) gemm_out(c, store);
+    } else {
+        LDS Tile<TW * 64, NW * 64, 64> m;
+#ifdef MORE
+        if (is_tagged(a.w)) gemm_any<false, TW, NW>(m, a.w, K, r0, a.N, cnt, x, c, SameRow{}); else
+#endif
+        gemm<FMT, TW, NW, 4, 4, 64>(m, a.w, s, K, r0, a.N, cnt, x, c);
+        gemm_out(c, store);
+    }
+}
+template <int FMT, int TW, int NW, bool ROLES> DEV void pmul(const PMulArgs& a, const u8* s, f32 scale) {
+    const int t0 = (a.rows ? gidy() : gid()) * TW * 64, r0 = (a.rows ? gid() : gidy()) * NW * 64;
+#ifdef MORE
+    if (is_tagged(a.w)) scale = 1.0f;
+#endif
+    pmul_tile<FMT, TW, NW, ROLES>(a, s, a.K, r0, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; },
+        [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v * scale; });
+}
+KERNEL WG(256) void p_mul_q8(PMulArgs a) { pmul<Q8, 2, 2, true>(a, a.w + (i64)a.N * a.K, 1.0f); }
+KERNEL WG(256) void p_mul_b(PMulArgs a) { pmul<BFW, 2, 2, true>(a, 0, 0.0625f); }
+KERNEL WG(256) void p_mul_k(PMulArgs a) { pmul<KR5, 4, 2, false>(a, 0, 1.0f); }
+KERNEL WG(256) void p_outa(PMulArgs a) {      // y is f16 here
+    const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * 128;
     const f16* xb = a.x + (r0 >> 10) * 4096;
-#ifdef MORE
-    if (is_tagged(a.w)) gemm_any<false, TW, ROWS / 64, 32>(m, a.w, 4096, r0, a.N, a.T - t0, [&](int t) { return xb + (i64)(t0 + t) * (HEADS * HD); }, c, SameRow{}); else
-#endif
-    gemm<KR5, TW, ROWS / 64, 4, 4, 32>(m, a.w, 0, 4096, r0, a.N, a.T - t0, [&](int t) { return xb + (i64)(t0 + t) * (HEADS * HD); }, c);
-    gemm_out<TW, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) ((f16*)a.y)[(i64)(t0 + t) * a.stride + r0 + r] = (f16)v; });
+    pmul_tile<KR5, 2, 2, true>(a, 0, 4096, r0, a.T - t0, [&](int t) { return xb + (i64)(t0 + t) * (HEADS * HD); },
+        [&](int t, int r, f32 v) { if (t0 + t < a.T) ((f16*)a.y)[(i64)(t0 + t) * a.stride + r0 + r] = (f16)v; });
 }
-KERNEL WG(256) void p_outa(PMulArgs a) { pouta<128, 4>(a); }
-KERNEL WG(256) void p_outa_tall(PMulArgs a) { pouta<256, 2>(a); }
 
 // ================================================================ keys
 // A block of 4096 positions of context: the keys of the four layers that keep some, 2048 of the first three each (one for two
@@ -955,6 +980,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
     LDS union { f16x16 q[SEGS][2][16]; f32 out[16][HD]; } big;                // queries: [16 columns][8 heads][row]; later the results
     LDS f32 best[WAVES][16], down[16];
     alignas(32) LDS f16 scales[WAVES][4][16];
+    alignas(32) LDS u32 e4m3x2[256];
     struct Row { u32 w[8]; };
     const int l = tid(), n = l & 31, w = l >> 5, r = n & 15, half = n >> 4, t = gidy(), h0 = gid() * 16, pos = a.pos + t;
     const int kept = a.src < 0 ? 0 : (a.n0 + t) / a.div, cnt = kept < PICKS ? kept : PICKS;
@@ -991,6 +1017,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
             big.q[n][h >> 3][h & 7] = hi;
             big.q[n][h >> 3][(h & 7) + 8] = lo;
         }
+    if (l < 256) { const f16x2 z2 = (f16x2){(f16)(0.5f * e4m3_value(l)), (f16)(0.5f * e4m3_value(l))}; e4m3x2[l] = __builtin_bit_cast(u32, z2); }
     barrier();
     // where the keys of this lane's four rows are
     const f16* near[4]; KeyAt far[4];
@@ -1027,7 +1054,7 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
 #pragma unroll
         for (int o = 0; o < 2; ++o) sc[m][o] = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
     if (have > 0)
-#pragma unroll 1
+#pragma unroll 2
         for (int s = 0; s < SEGS; ++s) {
 #if RDNA4
             const f16x8 q0 = ((const f16x8*)&big.q[s][0][r])[half], q1 = ((const f16x8*)&big.q[s][1][r])[half];
@@ -1040,11 +1067,11 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
                 if (window) k = ((const Operand*)(near[m] + s * 16))[RDNA4 ? half : 0];
                 else {
                     const u32x2 v = ((const u32x2*)far[m].key)[s];
-                    const f16 z = (f16)(0.5f * e4m3_value(far[m].scale[s]));
+                    const f16x2 zs = __builtin_bit_cast(f16x2, e4m3x2[far[m].scale[s]]);
 #if RDNA4
-                    k = unpack8(half ? v.x >> 4 : v.x, half ? v.y >> 4 : v.y, [&](int) { return (f16x2){z, z}; });
+                    k = unpack8(half ? v.x >> 4 : v.x, half ? v.y >> 4 : v.y, [&](int) { return zs; });
 #else
-                    k = unpack(v.x, v.y, [&](int) { return (f16x2){z, z}; });
+                    k = unpack(v.x, v.y, [&](int) { return zs; });
 #endif
                 }
                 sc[m][0] = mmul(k, q0, sc[m][0]); sc[m][1] = mmul(k, q1, sc[m][1]);
@@ -1126,6 +1153,9 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
     // 16 x 16 values, a key per lane, become a column per lane: bit b of the lane and of the place change roles, for each of the four bits
     const u32 two = r & 2 ? 0x03020706u : 0x05040100u, one = r & 1 ? 0x03070105u : 0x06020400u; // which bytes of [the other's, one's own]
     const bool b2 = r & 4, b3 = r & 8;
+    const u32 nib_m = b3 ? 0xF0F0F0F0u : 0x0F0F0F0Fu, nib_r = b3 ? 4u : 28u;
+    const u32 tr_take = 0x07060504u, tr_keep = 0x03020100u;
+    const u32 tr3 = b3 ? tr_take : tr_keep, tr2 = b2 ? tr_take : tr_keep, tr1 = (r & 2) ? tr_take : tr_keep;
     auto pair16 = [&](u32 v) { return __builtin_amdgcn_perm(xmask<2>(v), v, two); };
 #if RDNA4
     // Here a lane needs column r of the keys 8 half .. + 8 only: it starts from key 8 half + (r & 7) and columns 8 b3 .. + 8, and bits 0 to 2 change roles.
@@ -1133,15 +1163,17 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
 #pragma unroll
         for (int m = 0; m < 4; ++m) near[m] = a.win + (i64)((pos - (WIN - 1) + first + m * 16 + 8 * half + (r & 7)) & a.ring) * HD + (b3 ? 8 : 0);
 #endif
-#pragma unroll 1
-    for (int j = 0; j < SEGS; ++j) {
-        const int s = (j + 3 * w) & (SEGS - 1);                               // no two waves add to the same columns at once, and each time in the same order
+    // Three steps per barrier: with s = (j + 3 w) mod 32, 3 (w' - w) = 1 or 2 mod 32 needs |w' - w| >= 10,
+    // so the three steps write disjoint cells; no two waves touch the same cell and each cell sees its additions
+    // in the same order.
+    auto pv_step = [&](int j) {
+        const int s = (j + 3 * w) & (SEGS - 1);
         if (have > 0) {
             f32x8 o0 = (f32x8){0, 0, 0, 0, 0, 0, 0, 0}, o1 = o0;
             u32x2 v[4];
             if (!window) {
 #pragma unroll
-                for (int m = 0; m < 4; ++m) { v[m] = ((const u32x2*)far[m].key)[s]; const f16 z = (f16)(0.5f * e4m3_value(far[m].scale[s])); if (n < 16) scales[w][m][r] = z; }
+                for (int m = 0; m < 4; ++m) { v[m] = ((const u32x2*)far[m].key)[s]; scales[w][m][r] = __builtin_bit_cast(f16, (u16)e4m3x2[far[m].scale[s]]); }
                 __atomic_signal_fence(__ATOMIC_ACQ_REL);
             }
 #pragma unroll
@@ -1164,8 +1196,11 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
                     const bool own = b3 == (half != 0);
                     x = own ? x : ox; y = own ? y : oy;
                     x = (b3 ? x >> 4 : x) & M; y = (b3 ? y >> 4 : y) & M;
-                    const u32 o = xmask<4>(b2 ? x : y);
-                    x = b2 ? o : x; y = b2 ? y : o;
+                    {
+                        const u32 s2 = b2 ? tr_take : tr_keep, xo = x, yo = y;
+                        x = __builtin_amdgcn_perm(xmask<4>(yo), xo, s2);
+                        y = __builtin_amdgcn_perm(xmask<4>(xo), yo, s2 ^ 0x04040404u);
+                    }
                     x = pair16(x); y = pair16(y);
                     x = __builtin_amdgcn_perm(xmask<1>(x), x, one); y = __builtin_amdgcn_perm(xmask<1>(y), y, one);
                     const u32x4 z0 = ((const u32x4*)scales[w][m])[half];
@@ -1177,21 +1212,39 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
                     const u32x4 y0 = ((const u32x4*)(near[m] + s * 16))[0], y1 = ((const u32x4*)(near[m] + s * 16))[1];
                     Row x = {{y0.x, y0.y, y0.z, y0.w, y1.x, y1.y, y1.z, y1.w}};   // a bit cast from f16x16 would repeat the first two
 #pragma unroll
-                    for (int i = 0; i < 4; ++i) { const u32 o = xmask<8>(b3 ? x.w[i] : x.w[4 + i]); x.w[i] = b3 ? o : x.w[i]; x.w[4 + i] = b3 ? x.w[4 + i] : o; }
+                    for (int i = 0; i < 4; ++i) {
+                        const u32 a = x.w[i], b = x.w[4 + i];
+                        x.w[i] = __builtin_amdgcn_perm(xmask<8>(b), a, tr3);
+                        x.w[4 + i] = __builtin_amdgcn_perm(xmask<8>(a), b, tr3 ^ 0x04040404u);
+                    }
 #pragma unroll
-                    for (int i = 0; i < 8; ++i) if (!(i & 2)) { const u32 o = xmask<4>(b2 ? x.w[i] : x.w[i + 2]); x.w[i] = b2 ? o : x.w[i]; x.w[i + 2] = b2 ? x.w[i + 2] : o; }
+                    for (int i = 0; i < 8; ++i) if (!(i & 2)) {
+                        const u32 a = x.w[i], b = x.w[i + 2];
+                        x.w[i] = __builtin_amdgcn_perm(xmask<4>(b), a, tr2);
+                        x.w[i + 2] = __builtin_amdgcn_perm(xmask<4>(a), b, tr2 ^ 0x04040404u);
+                    }
 #pragma unroll
-                    for (int i = 0; i < 8; i += 2) { const bool b1 = r & 2; const u32 o = xmask<2>(b1 ? x.w[i] : x.w[i + 1]); x.w[i] = b1 ? o : x.w[i]; x.w[i + 1] = b1 ? x.w[i + 1] : o; }
+                    for (int i = 0; i < 8; i += 2) {
+                        const u32 a = x.w[i], b = x.w[i + 1];
+                        x.w[i] = __builtin_amdgcn_perm(xmask<2>(b), a, tr1);
+                        x.w[i + 1] = __builtin_amdgcn_perm(xmask<2>(a), b, tr1 ^ 0x04040404u);
+                    }
 #pragma unroll
                     for (int i = 0; i < 8; ++i) x.w[i] = __builtin_amdgcn_perm(xmask<1>(x.w[i]), x.w[i], r & 1 ? 0x03020706u : 0x05040100u);
                     k = __builtin_bit_cast(f16x16, x);
                 } else {
                     u32 x = v[m].x, y = v[m].y;
-                    const u32 ox = xmask<8>(x), oy = xmask<8>(y), M = 0x0F0F0F0Fu;
-                    x = b3 ? (x & ~M) | (ox >> 4 & M) : (x & M) | (ox & M) << 4;
-                    y = b3 ? (y & ~M) | (oy >> 4 & M) : (y & M) | (oy & M) << 4;
-                    const u32 o = xmask<4>(b2 ? x : y);
-                    x = b2 ? o : x; y = b2 ? y : o;
+                    const u32 ox = xmask<8>(x), oy = xmask<8>(y), mn = ~nib_m;
+                    u32 rx, ry;
+                    __asm__("v_alignbit_b32 %0, %1, %1, %2" : "=v"(rx) : "v"(ox), "v"(nib_r));
+                    __asm__("v_alignbit_b32 %0, %1, %1, %2" : "=v"(ry) : "v"(oy), "v"(nib_r));
+                    x = (x & nib_m) | (rx & mn);
+                    y = (y & nib_m) | (ry & mn);
+                    {
+                        const u32 s2 = b2 ? tr_take : tr_keep, xo = x, yo = y;
+                        x = __builtin_amdgcn_perm(xmask<4>(yo), xo, s2);
+                        y = __builtin_amdgcn_perm(xmask<4>(xo), yo, s2 ^ 0x04040404u);
+                    }
                     x = pair16(x); y = pair16(y);
                     x = __builtin_amdgcn_perm(xmask<1>(x), x, one); y = __builtin_amdgcn_perm(xmask<1>(y), y, one);
                     const u32x4 z0 = ((const u32x4*)scales[w][m])[0], z1 = ((const u32x4*)scales[w][m])[1];
@@ -1216,6 +1269,12 @@ KERNEL WG(320) void p_attn_mm(AttnArgs a) {
             }
 #endif
         }
+    };
+#pragma unroll 1
+    for (int j = 0; j < SEGS; j += 3) {
+        pv_step(j);
+        if (j + 1 < SEGS) pv_step(j + 1);
+        if (j + 2 < SEGS) pv_step(j + 2);
         barrier();
     }
     if (w >= 8) return;
@@ -1400,11 +1459,10 @@ template <int FORM, int LPR, int NW, int RW, class At, class Fin> DEV void rawv(
         return v;
     });
 }
-// The experts in VRAM that the tokens chose. `kind`: the form of gate and up, and FORMS times that of down. With MORE, for files that have one
-// of seven more formats, there are ten; the kernels for the usual three stay as they are.
+// The experts in VRAM that the tokens chose. `kind`: the form of gate and up, and FORMS times that of down. See raw::ALL in Rust.
 #ifdef MORE
-#define FORMS 10
-#define EVERY_FORM(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9)
+#define FORMS 11
+#define EVERY_FORM(M) M(0) M(1) M(2) M(3) M(4) M(5) M(6) M(7) M(8) M(9) M(10)
 #else
 #define FORMS 3
 #endif
@@ -1514,71 +1572,70 @@ KERNEL WG(32) void p_route(PRouteArgs a) {
 }
 // A wave's four blocks of 16 rows are two of gate and the same two of up. Row r of the tile, for groups of 128 (two waves) or 256 rows:
 struct GateUp { __attribute__((device, always_inline)) int operator()(int r) const { return (r >> 6) * 32 + (r & 31) + (r >> 5 & 1) * XM; } };
-template <int TW, class Store> DEV void meet_out(const Acc<4, 4>& c, Store store) {
-    const int l = tid(), wave = l >> 5, n = l & 31;
+template <class Store> DEV void meet_out(const Acc<4, 4>& c, Store store) {
+    const int n = tid() & 31;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
         for (int i = 0; i < 2; ++i)
 #pragma unroll
-            for (int q = 0; q < 8; ++q) store(mm_token((wave % TW) * 64 + j * 16, n, q), (wave / TW) * 32 + i * 16 + (n & 15), meet(c.c[j][i][q], c.c[j][i + 2][q]));
+            for (int q = 0; q < 8; ++q) store(mm_token(c.t0 + j * 16, n, q), c.n0 / 2 + i * 16 + (n & 15), meet(c.c[j][i][q], c.c[j][i + 2][q]));
 }
-// The expert that every token uses, first half: y [T][XM]. 256 tokens a group, as the other GEMMs of prompts.
+// The expert that every token uses, first half: y [T][XM]. `shared_tokens` in model.rs knows the tokens of a group. With all formats in
+// one kernel there are not enough registers for two roles.
 struct PSharedArgs { const u8* w; const f16* x; f16* y; i32 T, pad; };
 KERNEL WG(256) void p_shared1(PSharedArgs a) {
-    LDS Tile<256, 128, 32> m;
-    const int g = gid(), t0 = gidy() * 256;
-    Acc<4, 4> c;
 #ifdef MORE
-    if (is_tagged(a.w)) gemm_any<true, 4, 2, 32>(m, a.w, H, g * 64, XM, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * H; }, c, GateUp{}); else
+    constexpr int TOKENS = 256;
+    LDS Tile<TOKENS, 128, 32> m;
+#else
+    constexpr int TOKENS = 128;
+    LDS Tile<TOKENS, 128, ROLE_COLUMNS> m[2];
 #endif
-    gemm<KR5, 4, 2, 4, 4, 32>(m, a.w, 0, H, g * 64, 2 * XM, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * H; }, c, 0, GateUp{});
-    meet_out<4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * XM + g * 64 + r] = (f16)v; });
+    const int g = gid(), t0 = gidy() * TOKENS;
+    Acc<4, 4> c;
+    const auto x = [&](int t) { return a.x + (i64)(t0 + t) * H; };
+#ifdef MORE
+    if (is_tagged(a.w)) gemm_any<true, 4, 2>(m, a.w, H, g * 64, XM, a.T - t0, x, c, GateUp{});
+    else gemm<KR5, 4, 2, 4, 4, 32>(m, a.w, 0, H, g * 64, 2 * XM, a.T - t0, x, c, 0, GateUp{});
+#else
+    gemm_roles<KR5, 2, 2, 4, 4, ROLE_COLUMNS>(m, a.w, 0, H, g * 64, 2 * XM, a.T - t0, x, c, GateUp{});
+    if (multiplies(128))
+#endif
+    meet_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * XM + g * 64 + r] = (f16)v; });
 }
 // Routed experts: up to 128 tokens of one expert per group. task = token * 6 + rank.
 struct Group { const u8* expert; u32 off; u32 cnt; };
 struct ExpertArgs { const Group* groups; const u32* tasks; const f16* x; f16* inter; f16* part; i32 kind, pad; };
+// Calls mul(format) with the raw format number `f` of an expert's matrix.
+template <class Mul> DEV void raw_pick(int f, Mul mul) {
+#ifdef MORE
+#define ONE(F) case F: mul(FormatOf<(F < 3 ? RAW0 + F : RAW3 + F - 3)>{}); break;
+    switch (f) { EVERY_FORM(ONE) }
+#undef ONE
+#else
+    switch (f) { case 0: mul(FormatOf<RAW0>{}); break; case 1: mul(FormatOf<RAW1>{}); break; default: mul(FormatOf<RAW2>{}); }
+#endif
+}
 KERNEL WG(256) void p_expert1(ExpertArgs a) {
-    LDS Tile<128, 256, 64> m;
-    LDS u32 token[128];
     const Group g = a.groups[gidy()];
     const int y = gid();
     Acc<4, 4> c;
+    LDS Tile<128, 256, 64> m;
+    LDS u32 token[128];
     if (tid() < g.cnt) token[tid()] = a.tasks[g.off + tid()] / KX;
     barrier();
-    const auto x = [&](int t) { return a.x + (i64)token[t] * H; };
-#ifdef MORE
-#define ONE(F) case F: gemm<(F < 3 ? RAW0 + F : RAW3 + F - 3), 2, 4, 4, 4, 64>(m, g.expert, 0, H, y * 128, 2 * XM, g.cnt, x, c, 0, GateUp{}); break;
-    switch (a.kind % FORMS) { EVERY_FORM(ONE) }
-#undef ONE
-#else
-    switch (a.kind % 3) {
-        case 0: gemm<RAW0, 2, 4, 4, 4, 64>(m, g.expert, 0, H, y * 128, 2 * XM, g.cnt, x, c, 0, GateUp{}); break;
-        case 1: gemm<RAW1, 2, 4, 4, 4, 64>(m, g.expert, 0, H, y * 128, 2 * XM, g.cnt, x, c, 0, GateUp{}); break;
-        default: gemm<RAW2, 2, 4, 4, 4, 64>(m, g.expert, 0, H, y * 128, 2 * XM, g.cnt, x, c, 0, GateUp{});
-    }
-#endif
-    meet_out<2>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
+    raw_pick(a.kind % FORMS, [&](auto f) { gemm<decltype(f)::FMT, 2, 4, 4, 4, 64>(m, g.expert, 0, H, y * 128, 2 * XM, g.cnt, [&](int t) { return a.x + (i64)token[t] * H; }, c, 0, GateUp{}); });
+    meet_out(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
 }
 KERNEL WG(256) void p_expert2(ExpertArgs a) {
     LDS Tile<128, 256, 64> m;
     const Group g = a.groups[gidy()];
     const int r0 = gid() * 256;
     Acc<4, 4> c;
-    const auto x = [&](int t) { return a.inter + (i64)(g.off + t) * XM; };
     const u8* w = g.expert + 2 * raw_size(a.kind % FORMS);
-#ifdef MORE
-#define ONE(F) case F: gemm<(F < 3 ? RAW0 + F : RAW3 + F - 3), 2, 4, 4, 4, 64>(m, w, 0, XM, r0, H, g.cnt, x, c); break;
-    switch (a.kind / FORMS) { EVERY_FORM(ONE) }
-#undef ONE
-#else
-    switch (a.kind / 3) {
-        case 0: gemm<RAW0, 2, 4, 4, 4, 64>(m, w, 0, XM, r0, H, g.cnt, x, c); break;
-        case 1: gemm<RAW1, 2, 4, 4, 4, 64>(m, w, 0, XM, r0, H, g.cnt, x, c); break;
-        default: gemm<RAW2, 2, 4, 4, 4, 64>(m, w, 0, XM, r0, H, g.cnt, x, c);
-    }
-#endif
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = (f16)v; });
+    raw_pick(a.kind / FORMS, [&](auto f) { gemm<decltype(f)::FMT, 2, 4, 4, 4, 64>(m, w, 0, XM, r0, H, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * XM; }, c); });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = (f16)v; });
 }
 // Adds a token's experts to u, which has the one that all use: those of the GPU by their weights, then the CPU's sum of its own.
 struct PMergeArgs { const f32* wts; const u8* on; const f16* part; const f32* cpu; f32* u; };

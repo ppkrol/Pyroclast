@@ -202,7 +202,7 @@ template <bool ACT> DEV void dense_iq(const GemmArgs& a) {
         const MatPart p = iq_part(a.w, a.s, r0);
         iq_pick(p.f, [&](auto f) { gemm<MIXED + decltype(f)::FMT, TW, 2, 4, 4, KS>(m, p.w, 0, a.K, r0 - p.from, p.rows, a.T - t0, x, c); });
     } else gemm<Q8, TW, 2, 4, 4, KS>(m, a.w, a.s, a.K, r0, a.N, a.T - t0, x, c);
-    gemm_out<TW>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.N + r0 + r] = (f16)(ACT ? act(v) : v); });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.N + r0 + r] = (f16)(ACT ? act(v) : v); });
 }
 
 // ================================================================ experts

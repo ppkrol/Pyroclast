@@ -2,7 +2,7 @@
 //
 // If experts have to stay on the SSD, the first answers after a start wait for many that were in RAM when the program ended: the list that is
 // built in knows the average of many texts, not what is asked here. So the server counts which experts are used, and how often, and notes
-// that in the folder expert-use beside the program, one small file per model. It holds these counts and no words. The next start looks at them
+// that in the folder expert-use beside the program (or in PYROCLAST_NOTES), one small file per model. It holds these counts and no words. The next start looks at them
 // when it decides what lies where. Nothing is calculated in another way, and with all experts in memory nothing is counted.
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ impl Notes {
     pub fn open(experts: usize, size: (usize, usize)) -> Option<Notes> {
         if !ON.load(Relaxed) { return None; }
         let model = crate::keep::model_of(&crate::keep::FILES.lock().unwrap()).ok()?;
-        Some(Self::at(std::env::current_exe().ok()?.with_file_name(FOLDER).join(format!("{model}.bin")), experts, size))
+        Some(Self::at(crate::pins::notes(FOLDER)?.join(format!("{model}.bin")), experts, size))
     }
     fn at(file: PathBuf, experts: usize, size: (usize, usize)) -> Notes {
         let before = std::fs::read(&file).ok().and_then(|b| Habit::parse(&b, experts)).unwrap_or_else(|| Habit::new(experts));

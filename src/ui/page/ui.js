@@ -1,5 +1,5 @@
 "use strict";
-// The page of `pyroclast ui`. File names, logs and answers only ever become text (textContent), never HTML.
+// The page of `pyroclast ui` and `pyroclast serve --ui`. File names, logs and answers only ever become text (textContent), never HTML.
 const $ = id => document.getElementById(id);
 const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter(k => k != null)); return e; };
 const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
@@ -17,9 +17,11 @@ const MONO = getComputedStyle(document.documentElement).getPropertyValue("--mono
 let state = null, models = [], scanning = false, folders = [], options = null, network = null;
 
 // ---------------------------------------------------------------- questions to the program
-async function get(path) { const r = await fetch(path); if (!r.ok) throw new Error(await r.text()); return r.json(); }
+/// Every answer comes through here. 401: nobody is logged in any more, because Pyroclast was started anew or a month has passed. Then the login page comes.
+const heard = r => { if (r.status === 401 && state && state.served) location.reload(); return r; };
+async function get(path) { const r = heard(await fetch(path)); if (!r.ok) throw new Error(await r.text()); return r.json(); }
 async function post(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const r = heard(await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }));
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `It did not work (${r.status}).`);
   return j;
@@ -52,11 +54,15 @@ function toast(text) {
   if (text) toastTimer = setTimeout(() => { show(t, false); toastTimer = 0; }, 2600);
 }
 const GONE = "Pyroclast's page program does not answer. Was its window closed? Start it again with: pyroclast ui";
+const STOPPED = "Pyroclast does not answer. Was it stopped, or is there no connection to it?";
+const lostIt = () => state && state.served ? STOPPED : GONE;
+/// Whether the page is open on the PC that Pyroclast runs on. With `serve --ui` it can be another one.
+const atHome = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 /// Runs what a button does: the button waits, an error is shown at the top.
 async function act(b, go) {
   if (b) b.disabled = true;
   complain("");
-  try { await go(); } catch (e) { complain(e instanceof TypeError ? GONE : e.message); window.scrollTo(0, 0); }
+  try { await go(); } catch (e) { complain(e instanceof TypeError ? lostIt() : e.message); window.scrollTo(0, 0); }
   if (b) b.disabled = false;
   await look();
 }
@@ -115,8 +121,10 @@ const running = () => state && (state.engine === "ready" || state.engine === "lo
 const foreign = () => running() && !state.own;
 const modelOf = s => models.find(m => s.id ? m.id === s.id : m.name === s.name);
 const plain = m => m.quant ? `${m.title}, ${m.quant}` : m.title;
-/// With its folder if there are two of that name.
-const title = m => models.some(x => x !== m && plain(x) === plain(m)) ? `${plain(m)} (${m.where.split(/[\\/]/).pop()})` : plain(m);
+/// Its folder, if there are two of that name.
+const folderOf = m => models.some(x => x !== m && plain(x) === plain(m)) ? m.where.split(/[\\/]/).pop() : "";
+const title = m => folderOf(m) ? `${plain(m)} (${folderOf(m)})` : plain(m);
+const modelIcon = m => familyIcon(offerFamily({ id: m.known || m.name, title: m.title, project: m.where }), m.title);
 const nameNow = () => { const m = modelOf(state); return m ? (state.id ? title(m) : plain(m)) : state.name; };
 const isIt = m => running() && (state.id ? m.id === state.id : m.name === state.name);
 
@@ -235,8 +243,8 @@ function burn(dt) {
 }
 
 /// The last minute as two curves that move on by themselves, reading and writing, each with a scale of its own. They run a little late, so
-/// that the next number is always there before it is needed. How fast a prompt was read is only known when that is done: until then a low
-/// mark says that it is being read, then the curve grows out of it.
+/// that the next number is always there before it is needed. How fast a prompt is read is known after a second, or when that is done if it
+/// takes less: until then a low mark says that it is being read, then the curve grows out of it.
 const PASTS = [
   { id: "read-past", at: 2, step: 500, line: "#4fa3e0", fill: ["rgb(79 163 224 / .24)", "rgb(79 163 224 / 0)"], mark: "#2f6590", what: "reading" },
   { id: "write-past", at: 3, step: 50, line: "#ffa04d", fill: ["rgb(255 160 77 / .26)", "rgb(255 160 77 / 0)"], what: "writing" }];
@@ -309,24 +317,103 @@ function drawAgents(s) {
   put($("queue"), `${busy} of ${s.slots} at work${s.speed > 0 ? `, ${speed(s.speed)} tokens/s in all` : ""}${s.queued ? `, ${s.queued} in line` : ""}`);
 }
 /// Everything below the speeds: agents, graphs, what limits, the PC, the model and the graphics memory.
+/// A bar in parts, and below it what they are: [name, words, how much]. What is less than `least` is not shown.
+function division(id, parts, least, say) {
+  const there = parts.filter(x => x[2] >= least);
+  show($(id), there.length > 0); show($(id + "-parts"), there.length > 0);
+  keep($(id), parts, x => el("i", "part-" + x[0]), (e, x) => { e.style.flexGrow = x[2]; show(e, x[2] >= least); });
+  keep($(id + "-parts"), there, x => el("li", "", el("i", "part-" + x[0]), el("span"), el("span", "dim")), (e, x) => { put(e.children[1], x[1]); put(e.children[2], say(x[2])); });
+}
+/// What the time of writing goes into, in the order of `parts`: icon and name. PATH: the order in which the model's data passes them.
+const COMPONENTS = [["card", "Graphics card"], ["chip", "Processor and RAM"], ["drive", "SSD"], ["words", "Choosing words"]], PATH = [2, 1, 0, 3];
+/// How hard each of them works right now, from 0 to 1, in the order of `COMPONENTS`.
+function efforts(s) {
+  const p = s.pc, at = x => Math.max(.15, Math.min(1, x)), measured = x => x == null ? .5 : at(x / 100);
+  const [reads, writes] = p.files || [0, 0], files = reads + writes > .005 ? at((reads + writes) / 4) : 0; // GB/s; the log alone does not count
+  if (s.engine === "loading") return [.4, .4, files || .5, 0];
+  if (s.engine !== "ready" || s.doing === "idle") return [0, 0, files, 0];
+  const writing = s.doing === "writing", t = writing && s.token_time, all = t ? t[1] + t[2] + t[3] + t[4] : 0;
+  const cpu = p.own_cpu == null ? 0 : p.own_cpu;
+  const ram = writing ? cpu >= 2 && !(all && !t[2]) : cpu >= 2 || s.history.bus[1] > 0;
+  return [measured(p.load), ram ? at(cpu / 100) : 0, files, all && t[4] ? .5 : 0];
+}
+/// A circle with a light that runs around it. Its speed changes without a jump.
+function ring() {
+  const s = modelSvg("ring");
+  s.light = s.lastChild.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1600, iterations: Infinity });
+  s.light.pause();
+  return s;
+}
+function spin(ring, hard) {
+  ring.classList.toggle("works", hard > 0);
+  if (!hard || matchMedia("(prefers-reduced-motion: reduce)").matches) return ring.light.pause();
+  ring.light.updatePlaybackRate(.3 + hard);
+  if (ring.light.playState !== "running") ring.light.play();
+}
+/// What limits the speed: averages over all that was ever done with this model, beside what the hardware can do. What it does right now stands
+/// in the panels above.
+function drawLimit(s) {
+  const h = s.history, most = h.most, dash = "–";
+  show($("limit-panel"), s.engine === "ready" || h.write + h.read > 0);
+  put($("limit-note"), h.since ? `${count(h.write)} tokens written, ${count(h.read)} read since ${new Date(h.since * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}` : "nothing measured yet");
+  const live = s.engine === "ready", now = live && s.token_time, sum = l => l.reduce((a, b) => a + b, 0);
+  const [head, why] = $("limit").children, [at, title, text] = s.limit || [-1, "Not known yet", "After the first answer this shows which part of your PC holds up the writing."];
+  put(head.firstChild, at < 0 ? "" : now ? "The limit right now:" : "The limit on average:"); put(head.lastChild, title); put(why, text);
+  // how much of the time of writing goes into each of them: in the last answer, and on average
+  const last = now ? now.slice(1) : h.parts, share = (l, i) => sum(l) > 0 ? l[i] / sum(l) : i ? 0 : 1;
+  // the parts of the PC always, choosing words only where it is measured
+  const works = efforts(s), parts = PATH.filter(i => i < 3 || sum(last) > 0).map(i => { const [icon, name] = COMPONENTS[i]; return [name, icon, i === at, at < 0 ? 0 : share(last, i), at < 0 ? 0 : share(h.parts, i), works[i]]; });
+  // Between two of them the way of the data, with its speed where that is known. It moves while both work. Chats are kept on
+  // the SSD, the card and the processor send each other results, and every chosen word goes back to the card.
+  const bus = h.bus[s.doing === "reading" ? 1 : 0];
+  const [reads, writes] = s.pc.files || [0, 0], speed = x => x >= .095 ? `${x.toFixed(1)} GB/s` : x >= .0005 ? `${Math.round(1000 * x)} MB/s` : "";
+  const picture = parts.flatMap((x, i) => {
+    if (!i) return [x];
+    const both = parts[i - 1][5] > 0 && x[5] > 0;
+    // name, not a part of the PC, speed there, speed back, whether it moves there, and back
+    if (i === 1) return [["files", null, speed(reads), speed(writes), reads > .005 || s.engine === "loading", writes > .005], x];
+    const [there, back] = !live ? ["", ""] : x[1] === "card" ? [speed(bus), speed(h.back[s.doing === "reading" ? 1 : 0])] : [now ? `${num(1000 / now[0])} tokens/s` : "", h.guesses ? `${num(h.guesses)} guesses/s` : ""];
+    return [[`to ${x[0]}`, null, there, back, both, both && live], x];
+  });
+  keep($("components"), picture, x => x[1] ? el("div", "component", el("span", "tag", "Limit"), el("div", "ring", ring(), modelSvg(x[1])), el("span", "name", x[0]), el("strong"), el("span", "dim")) : el("div", "way", el("span"), el("i"), el("i", "back"), el("span")), (e, x) => {
+    if (!x[1]) { const [there, one, two, back] = e.children; put(there, x[2]); put(back, x[3]); one.classList.toggle("on", x[4]); two.classList.toggle("on", x[5]); return; }
+    const some = x => x < .01 ? "under 1%" : `${Math.round(100 * x)}%`, used = Math.max(x[3], x[4]) >= .005, circle = e.children[1].firstChild;
+    e.classList.toggle("limit", x[2]); e.classList.toggle("unused", !used && !x[5]);
+    circle.children[1].style.strokeDasharray = `${100 * x[3]} 100`;
+    spin(circle, x[5]);
+    put(e.children[3], used ? `${some(x[3])} of the time` : x[5] ? live ? writes > reads ? "saving" : "reading" : "loading" : at < 0 ? "not measured yet" : "not needed");
+    put(e.children[4], now && used ? `average ${some(x[4])}` : "");
+  });
+  // name, while writing, while reading, what is possible, and how each of them is written
+  const row = (name, wrote, read, can, say, possible) => wrote == null && read == null ? null : [name, ...[wrote, read].map(x => x == null ? null : [can ? x / can : 0, say(x)]), possible || (can ? say(can) : dash)];
+  const percent = x => `${Math.round(x)}%`, rate = x => `${x.toFixed(1)} GB/s`;
+  const rows = [
+    row("Graphics card is busy", h.card[0], h.card[1], 100, percent),
+    row("Its memory is busy", h.memory[0], h.memory[1], 100, percent, s.pc.most ? `100% (${num(s.pc.most)} GB/s)` : ""),
+    row("Its clock", h.clock[0], h.clock[1], most.clock, x => `${num(x)} MHz`),
+    row("From RAM to the processor", h.ram, null, most.ram && Math.max(most.ram, h.ram), rate),
+    row("From RAM to the card (PCIe)", h.bus[0], h.bus[1], most.bus, rate),
+    row("From the card to RAM", h.back[0], h.back[1], most.bus, x => speed(x) || dash, most.bus ? rate(most.bus) : ""),
+    row("Experts found on the card", h.hit == null ? null : 100 * h.hit, null, 100, percent),
+    h.step == null ? null : ["Tokens per step", [0, h.step.toFixed(1)], null, dash]].filter(x => x);
+  show($("numbers"), rows.length > 0);
+  keep($("work").tBodies[0], rows, x => { const name = el("th", "", x[0]); name.scope = "row"; return el("tr", "", name, ...[1, 2].map(() => el("td", "", el("span"), bar())), el("td")); }, (e, x) => {
+    [1, 2].forEach(i => { const [text, line] = e.children[i].children, v = x[i]; put(text, v ? v[1] : dash); show(line, !!v && v[0] > 0); if (v) fillBar(line, v[0], v[0] >= .9 ? "full" : ""); });
+    put(e.children[3], x[3]);
+  });
+}
 function drawDetails(s) {
   const live = s.engine === "ready", p = s.pc, busy = s.doing !== "idle";
   show($("agents-panel"), live && s.slots > 1);
   if (live && s.slots > 1) drawAgents(s);
   show($("pasts"), live);
   drawLearnt(s);
-  // while it loads, the panel at the top says all there is
-  show($("verdict"), live && !!s.verdict);
-  if (live && s.verdict && settled("verdict", s.verdict[1], { else: 1500 })) {
-    const [how, title, why] = s.verdict, [head, first, second] = $("verdict").children;
-    if ($("verdict").dataset.key !== title) { $("verdict").dataset.key = title; if (!still.matches) for (const x of [first, second]) x.animate([{ opacity: 0 }, { opacity: 1 }], 400); }
-    $("verdict").className = "panel " + how;
-    put(head, live && busy ? "What limits the speed right now" : "Status");
-    put(first.firstChild, `${{ good: "✓", bad: "!", warn: "▲" }[how] || "→"} ${title}`);
-    put(second, why);
-  }
+  show($("alarm"), !!s.alarm);
+  if (s.alarm) { const [head, help] = $("alarm").children; put(head.firstChild, s.alarm[0]); put(help, s.alarm[1]); }
+  drawLimit(s);
   meters($("pc"), [
     ["Graphics card", p.load == null ? null : p.load / 100, `${p.load}%${p.clock ? `  ${num(p.clock)} MHz` : ""}`],
+    ["Its memory", p.memory == null ? null : p.memory / 100, `${p.memory}%`],
     ["Power", p.power == null ? null : p.power / Math.max(400, p.power * 1.1), `${p.power} W`],
     ["Hottest spot", p.hot == null ? null : p.hot / 110, `${p.hot} °C of 110`, p.hot >= 105 ? "bad" : p.hot >= 95 ? "hot" : ""],
     ["Processor", p.cpu == null ? null : p.cpu / 100, `${Math.round(p.cpu)}%${p.own_cpu == null ? "" : `, engine ${Math.round(p.own_cpu)}%`}`],
@@ -338,24 +425,42 @@ function drawDetails(s) {
     s.experts ? ["Experts used", s.hit || 0, s.hit == null ? dash : `${Math.round(100 * s.hit)}% on the card`, s.hit != null && s.hit < .8 ? "hot" : ""] : ["On the card", 1, "the whole model"],
     s.experts && ["Experts there", s.fit / s.experts, `${num(s.fit)} of ${num(s.experts)}`],
     ["Per step", (s.step || 0) / 4, s.step == null ? dash : `${s.step.toFixed(1)} tokens`],
-    ["Remembered", s.kept || 0, s.kept == null ? dash : `${Math.round(100 * s.kept)}% of prompts`],
+    ["Remembered", s.kept || 0, s.kept == null ? dash : s.kept ? `${Math.round(100 * s.kept)}% of prompts` : "nothing yet"],
     s.ctx && ["Last chat", (s.chat || 0) / s.ctx, `${count(s.chat || 0)} of ${Math.round(s.ctx / 1024)}K`]]);
   const v = s.vram;
   show($("vram-panel"), !!v);
   if (v) {
-    const parts = [["model", "model", v.model], ["experts", s.experts ? "experts and chat" : v.model ? "chat" : "Pyroclast", v.own - v.model], ["other", v.own > 0 ? "other programs" : "in use", v.other], ["free", "free", v.free]];
-    keep($("vram"), parts, x => el("i", "part-" + x[0]), (e, x) => { e.style.flexGrow = x[2]; show(e, x[2] >= .05); });
-    keep($("vram-parts"), parts.filter(x => x[2] >= .05), x => el("li", "", el("i", "part-" + x[0]), el("span"), el("span", "dim")), (e, x) => { put(e.children[1], x[1]); put(e.children[2], `${x[2].toFixed(1)} GiB`); });
+    division("vram", [["model", "model", v.model], ["experts", s.experts ? "experts and chat" : v.model ? "chat" : "Pyroclast", v.own - v.model], ["other", v.own > 0 ? "other programs" : "in use", v.other], ["free", "free", v.free]], .05, x => `${x.toFixed(1)} GiB`);
     put($("vram-note"), `${Math.round(v.all)} GiB`);
   }
+  const kept = live && s.storage || [];
+  show($("storage-panel"), kept.some(x => x > 0));
+  division("storage", [["model", "graphics memory", kept[0]], ["ram", "RAM", kept[1]], ["ssd", "SSD", kept[2]]].filter(x => x[2]), 1, size);
+  put($("storage-note"), size(kept.reduce((a, b) => a + b, 0)));
   show($("facts-panel"), s.facts.length > 0);
   if ($("facts").dataset.key !== s.facts.join()) { $("facts").dataset.key = s.facts.join(); $("facts").replaceChildren(...s.facts.map(f => el("li", "", f))); }
+}
+/// The model that runs, or ran last: its icon, name and file, and what it can do.
+function drawModel(s) {
+  const m = modelOf(s), live = s.engine === "ready", there = s.engine !== "none" || !!s.name;
+  $("model-panel").classList.toggle("resting", !running());
+  show($("model-head"), there);
+  if (there) {
+    const look = m || { name: s.name, title: s.name }, icon = $("model-icon");
+    if (icon.dataset.key !== look.name) { icon.dataset.key = look.name; icon.replaceChildren(modelIcon(look)); }
+    put($("model-name"), look.title);
+    put($("model-file"), m ? [m.quant, size(m.bytes), folderOf(m)].filter(x => x).join(", ") : "");
+  }
+  const about = !live ? [] : [m && m.bits && `${m.bits}-bit`, s.ctx && `${Math.round(s.ctx / 1024)}K tokens of chat`, s.pictures && "Reads pictures", s.slots > 1 && `${s.slots} chats at once`, s.slots < 2 && s.active > 1 && `${s.active - 1} more waiting`].filter(x => x);
+  keep($("model-about"), about.map(x => [x]), () => el("li"), (e, x) => put(e, x[0]));
+  show($("model-about"), about.length > 0);
 }
 function draw() {
   if (!state) return;
   const s = state, l = s.last, writing = s.doing === "writing", reading = s.doing === "reading";
   if ($("state-word")) $("state-word").className = `state-${s.engine}`;
   put($("version"), `Pyroclast ${s.version}`);
+  show($("logout"), !!s.login);
   document.title = s.engine === "ready" ? (writing ? `${speed(s.speed)} tokens/s - Pyroclast` : "Pyroclast") : s.engine === "none" ? "Pyroclast" : `${WORDS[s.engine]} - Pyroclast`;
   put($("strip-name"), s.engine === "none" ? "No model" : nameNow());
   if ($("strip-live")) {
@@ -398,11 +503,8 @@ function draw() {
     put($("state-word"), s.engine === "ready" && s.doing !== "idle" ? (writing ? "Writing" : "Reading") : WORDS[s.engine]);
     put($("state-time"), s.engine === "loading" && s.since != null ? `${s.stage || "Starting"}, ${time(s.since)}` : s.engine === "ready" && s.doing === "writing" ? `${num(s.tokens)} tokens in ${time(s.busy || 0)}` : s.engine === "ready" && s.doing === "reading" ? `the prompt, for ${time(s.busy || 0)}` : s.engine === "ready" && s.up != null ? `running for ${span(s.up)}${s.answers == null ? "" : `, ${num(s.answers)} answer${s.answers === 1 ? "" : "s"}`}` : "");
   }
-  const mine = modelOf(s), about = s.engine === "ready" ? [mine && mine.bits ? `${mine.bits}-bit` : null, s.ctx ? `${Math.round(s.ctx / 1024)}K tokens of chat` : null, s.pictures ? "reads pictures" : null, s.slots < 2 && s.active > 1 ? `${s.active - 1} more waiting` : null].filter(x => x) : [];
-  put($("model-about"), about.join(", ")); show($("model-about"), about.length > 0);
-  put($("model-name"), s.engine === "none" ? (s.name ? "" : "Choose a model to start.") : nameNow());
-  put($("model-note"), foreign() ? "It was started in another way, so it cannot be stopped here." : s.engine === "none" && s.name ? `Last time: ${nameNow()}` : s.note || "");
-  show($("model-name"), !!$("model-name").textContent);
+  drawModel(s);
+  put($("model-note"), foreign() ? "It was started in another way, so it cannot be stopped here." : s.engine !== "none" ? s.note || "" : s.name ? "This model ran last." : "Choose a model to start.");
   show($("model-note"), !!$("model-note").textContent);
   show($("loading"), s.engine === "loading");
   show($("crash-box"), crashed);
@@ -424,29 +526,45 @@ function draw() {
 
   drawDetails(s);
 }
-/// Where other programs reach the model, and the switch for other devices.
+/// Where other programs reach the model, and the switch for other devices. With `serve --ui` the page and the API have one address, and the
+/// switch is about both, whether a model runs or not.
 function drawConnect(s) {
-  const m = modelOf(s), can = m && m.ok && !foreign();
+  const m = modelOf(s), can = s.served || m && m.ok && !foreign(), live = s.engine === "ready", loading = s.engine === "loading";
   const ips = network && Array.isArray(network.ips) ? network.ips : [];
-  const live = s.engine === "ready";
-  const loading = s.engine === "loading";
-  const on = live ? !!s.lan : !!(m && m.chosen.lan === "on");
+  const told = live || s.served; // the server says how it is; else what is saved for the model counts
+  const chosen = m ? m.chosen : {}, on = told ? !!s.lan : chosen.lan === "on";
+  const bind = told ? s.lan_bind : chosen["lan-bind"] || "0.0.0.0", port = told ? s.lan_port : +chosen["lan-port"] || s.port;
+  const canSwitch = !!can && (told ? !!s.lan_control && (!s.served || atHome) : !loading);
   $("lan-panel").classList.toggle("live", on);
   put($("lan-state"), on ? "On" : "Off");
-  showAddresses(on ? ips.map(ip => `http://${ip}:${s.port}/v1`) : [`http://127.0.0.1:${s.port}/v1`]);
-  if (!can) {
-    $("lan-toggle").disabled = true;
-    $("lan-toggle").className = "main small";
-    put($("lan-toggle"), "Enable LAN access");
-    put($("lan-note"), foreign() ? "This model was started in another way." : "Choose a model first.");
-    return;
-  }
-  const canSwitch = live ? !!s.lan_control : !loading && !!can;
+  drawWay(m, ips, bind, port, canSwitch, on);
+  put($("api-about"), s.login ? "OpenAI-compatible API. Programs need the key that you logged in with." : "OpenAI-compatible API. No API key needed.");
+  showAddresses(s.served && !s.lan_control ? [`${location.origin}/v1`] : on ? (bind === "0.0.0.0" ? ips : [bind]).map(ip => `http://${ip}:${port}/v1`) : [`http://127.0.0.1:${s.port}/v1`]);
+  const off = on && can;
   $("lan-toggle").disabled = !canSwitch;
-  $("lan-toggle").className = on ? "small" : "main small";
-  put($("lan-toggle"), on ? "Disable LAN access" : "Enable LAN access");
-  put($("lan-note"), loading ? "Wait for the model to finish loading." : live && !s.lan_control ? "Started with --bind, which decides this." : on && live && !ips.length ? "This PC has no network address." : on ? "Other devices on your network can use the model." : live ? "Only this PC can use the model." : "Applied the next time the model starts.");
+  $("lan-toggle").className = off ? "small" : "main small";
+  put($("lan-toggle"), off ? "Disable LAN access" : "Enable LAN access");
+  put($("lan-note"), !can ? (foreign() ? "This model was started in another way." : "Choose a model first.") : told && !s.lan_control ? "Started with --bind, which decides this."
+    : s.served ? (!atHome ? "Only the PC that Pyroclast runs on can switch this." : on ? "Until Pyroclast ends. To have it on from the start: --lan on" : "Only this PC can use the model and this page.")
+    : loading ? "Wait for the model to finish loading." : on && live && !ips.length ? "This PC has no network address." : on ? "Other devices on your network can use the model." : live ? "Only this PC can use the model." : "Applied the next time the model starts.");
+  if (s.served) put($("lan-about"), s.login ? "With LAN access, every device in your network can use the model and this page if it knows the key. Nothing is encrypted. Your firewall may ask once whether to allow it."
+    : "With LAN access, every device in your network can use the model and this page, without password or encryption: it can also delete models and read your chats. To ask for a key first, start Pyroclast with --api-key. Your firewall may ask once whether to allow it.");
 }
+/// The address and the port for other devices. What is being chosen stays there until it is applied, or until another model is shown.
+let choosing = null;
+function drawWay(m, ips, bind, port, can, on) {
+  const at = $("lan-bind"), list = ["0.0.0.0", ...ips], mine = choosing === (m ? m.id : "");
+  if (at.dataset.key !== list.join("|")) {
+    const had = at.value;
+    at.dataset.key = list.join("|");
+    at.replaceChildren(...list.map(ip => { const o = el("option", "", ip === "0.0.0.0" ? "all of this PC's" : ip); o.value = ip; return o; }));
+    if (mine && list.includes(had)) at.value = had;
+  }
+  if (!mine) { choosing = null; at.value = list.includes(bind) ? bind : "0.0.0.0"; $("lan-port").value = port; }
+  at.disabled = $("lan-port").disabled = !can;
+  show($("lan-apply"), mine && can && on);
+}
+$("lan-bind").onchange = $("lan-port").oninput = () => { const m = modelOf(state); choosing = m ? m.id : ""; drawConnect(state); };
 function showAddresses(urls) {
   const at = $("lan-address-list"), key = urls.join("|");
   if (at.dataset.key === key) return;
@@ -468,16 +586,22 @@ function showAddresses(urls) {
     return el("li", "", el("code", "", url), copy);
   }));
 }
-$("lan-toggle").onclick = () => act($("lan-toggle"), async () => {
+async function switchLan(on) {
   const m = modelOf(state);
-  if (!m) return;
-  const on = $("lan-panel").classList.contains("live");
-  await post("/api/lan", { id: m.id, on: !on });
+  if (!m && !state.served) return;
+  await post("/api/lan", { id: m && m.id, on, bind: $("lan-bind").value, port: Number($("lan-port").value) });
+  choosing = null;
   await loadNetwork();
   await loadModels();
   await look();
-  toast(!on ? "LAN access enabled" : "LAN access disabled");
+}
+$("lan-toggle").onclick = () => act($("lan-toggle"), async () => {
+  const on = !$("lan-panel").classList.contains("live");
+  await switchLan(on);
+  toast(on ? "LAN access enabled" : "LAN access disabled");
 });
+$("lan-apply").onclick = () => act($("lan-apply"), async () => { await switchLan(true); toast("Address and port changed"); });
+$("logout").onclick = () => act($("logout"), async () => { await post("/api/logout"); location.reload(); });
 $("stop").onclick = () => act($("stop"), () => post("/api/stop"));
 $("away").onclick = () => act($("away"), () => post("/api/stop"));
 let copyLogTimer = 0;
@@ -515,13 +639,16 @@ async function look() {
   if (looking) return;
   looking = true;
   try {
-    state = await get("/api/state");
+    const news = await get("/api/state");
+    // the program was updated while this page was open: its new answers need the new page. Not while somebody is writing here.
+    if (state && state.files !== news.files && !$("text").value && !files.length && !document.activeElement.matches("input, textarea")) return location.reload();
+    state = news;
     const o = state.clock - performance.now() / 1000;
     offset = offset == null || Math.abs(o - offset) > 1 ? o : offset + (o - offset) * .1;
     if (lost > 1) complain("");
     lost = 0;
     draw();
-  } catch (e) { if (++lost === 2) complain(GONE); }
+  } catch (e) { if (++lost === 2) complain(lostIt()); }
   looking = false;
 }
 
@@ -582,13 +709,18 @@ async function part(m, trigger) {
     if (parting !== mine) return;
     fillDeleteDialog(m, mine.look);
   } catch (e) {
-    complain(e instanceof TypeError ? GONE : e.message);
+    complain(e instanceof TypeError ? lostIt() : e.message);
     if (parting === mine) parting = null;
     d.close();
   }
 }
 let drawn = "", modelsFilter = "all";
 const MODEL_ICONS = {
+  ring: '<circle cx="12" cy="12" r="11" pathLength="100"/><circle cx="12" cy="12" r="11" pathLength="100"/><circle cx="12" cy="12" r="13" pathLength="100"/>',
+  card: '<rect x="2" y="6" width="20" height="11" rx="2"/><circle cx="8" cy="11.500" r="2.500"/><circle cx="16" cy="11.500" r="2.500"/><path d="M5 17v3M9 17v3"/>',
+  chip: '<rect x="6" y="6" width="12" height="12" rx="1.500"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  drive: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18"/><path d="M7 16.500h.01M11 16.500h.01"/>',
+  words: '<path d="M4 6h16M4 12h10M4 18h7"/><path d="m16 16 2 2 4-4"/>',
   settings: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--surface-1)"/><circle cx="15" cy="12" r="2" fill="var(--surface-1)"/><circle cx="10" cy="18" r="2" fill="var(--surface-1)"/>',
   trash: '<path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -676,7 +808,7 @@ function drawList() {
       : el("p", "model-row-note dim", shortFolder(m.where));
     if (m.where) note.title = m.where;
     const identity = el("div", "model-cell-id",
-      familyIcon(offerFamily({ id: m.known || m.name, title: m.title, project: m.where }), m.title),
+      modelIcon(m),
       el("div", "model-cell-text",
         el("strong", "", m.title),
         note
@@ -742,14 +874,15 @@ async function drawSettings() {
   put($("set-text"), !m ? (scanning ? "Looking for models ..." : "There is no model yet that can run.") : mine.length ? "" : "There are no settings for this model yet: Pyroclast chooses everything itself.");
   show($("save-row"), mine.length > 0);
   $("options").replaceChildren(...mine.map(o => {
-    const s = el("select"), label = el("label", "", o.label), list = o.values.slice();
+    const s = el(o.typed ? "input" : "select"), label = el("label", "", o.label), list = o.values.slice();
     // a value from the terminal or by hand that is not in the list
     if (values[o.name] && !list.some(v => v[0] === values[o.name])) list.push([values[o.name], values[o.name]]);
     s.id = "option-" + o.name; label.htmlFor = s.id;
-    s.append(...list.map(v => { const x = el("option", "", v[1]); x.value = v[0]; return x; }));
+    if (o.typed) { s.type = "text"; s.placeholder = o.values[0][1]; s.spellcheck = false; s.autocapitalize = "off"; }
+    else s.append(...list.map(v => { const x = el("option", "", v[1]); x.value = v[0]; return x; }));
     s.value = values[o.name];
     const mark = () => s.classList.toggle("set", s.value !== "");
-    s.onchange = () => { values[o.name] = s.value; mark(); put($("saved"), ""); drawSave(); };
+    s.onchange = s.oninput = () => { values[o.name] = s.value.trim(); mark(); put($("saved"), ""); drawSave(); };
     mark();
     return el("div", "option", el("div", "option-info", label, el("p", "", o.what)), s);
   }));
@@ -764,7 +897,7 @@ function drawSave() {
   if (changed) put($("saved"), `${changedList.length} ${changedList.length === 1 ? "setting" : "settings"} changed`);
 }
 $("which").onchange = () => { which = $("which").value; drawSettings(); };
-$("reset").onclick = () => { for (const s of document.querySelectorAll("#options select")) if (s.value) { s.value = ""; s.onchange(); } };
+$("reset").onclick = () => { for (const s of document.querySelectorAll("#options select, #options input")) if (s.value) { s.value = ""; s.onchange(); } };
 $("save").onclick = () => act($("save"), async () => {
   const live = state.own && isIt(chosen());
   await post("/api/settings", { id: which, values, restart: live });
@@ -785,7 +918,7 @@ async function check() {
       return el("li", c.state, el("strong", "", c.name), el("div", "check-detail", el("p", "", c.found, statusNote ? " " : null, statusNote), c.todo ? el("p", "dim", c.todo) : null));
     }));
     return all;
-  } catch (e) { complain(GONE); }
+  } catch (e) { complain(lostIt()); }
 }
 /// The check takes only a moment, and mostly the same comes out again. So it is shown long enough to be seen, and says when it was.
 $("recheck").onclick = () => act($("recheck"), async () => {
@@ -905,6 +1038,22 @@ function frame(ms) {
   if (!$("learnt-panel").hidden) burn(dt);
 }
 
+// ---------------------------------------------------------------- the menu, folded to its signs
+function foldMenu(on) {
+  document.body.classList.toggle("folded", on);
+  const b = $("fold");
+  b.setAttribute("aria-expanded", `${!on}`);
+  b.title = on ? "Expand the menu" : "Collapse the menu";
+  b.setAttribute("aria-label", b.title);
+  for (const a of document.querySelectorAll("#rail > nav a")) a.title = on ? a.textContent : "";
+}
+$("fold").onclick = () => {
+  const on = !document.body.classList.contains("folded");
+  foldMenu(on);
+  lay();
+  try { localStorage.setItem("menu-folded", on ? "1" : "0"); } catch (e) { /* only for now, then */ }
+};
+
 // ---------------------------------------------------------------- start
 async function run() {
   await look();
@@ -914,6 +1063,7 @@ async function run() {
 addEventListener("pagehide", () => navigator.sendBeacon("/api/closed"));
 // chat.js comes after this file, so everything begins when both are there
 addEventListener("DOMContentLoaded", () => {
+  try { foldMenu(localStorage.getItem("menu-folded") === "1"); } catch (e) { /* no memory: unfolded */ }
   lay();
   turn();
   if (!["models", "get", "settings"].includes(page)) loadModels();

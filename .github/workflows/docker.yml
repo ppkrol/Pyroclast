@@ -9,6 +9,8 @@ on:
       - .dockerignore
       - .env.example
       - "compose*.yaml"
+      - tools/docker_env.sh
+      - tools/docker_env_test.sh
       - build.rs
       - Cargo.toml
       - Cargo.lock
@@ -37,6 +39,8 @@ jobs:
           docker compose config --quiet
           COMPOSE_FILE=compose.yaml:compose.bridge.yaml BIND=0.0.0.0 docker compose config --format json > bridge.json
           jq -e '.services.pyroclast | (has("network_mode") | not) and .ports[0].host_ip == "127.0.0.1"' bridge.json
+      - name: The script that writes .env
+        run: sh tools/docker_env_test.sh
       - name: The health check tells ready from loading
         run: |
           cat > fake.py <<'EOF'

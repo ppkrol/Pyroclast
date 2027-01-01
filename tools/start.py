@@ -20,7 +20,7 @@ MODELS = {"nemochonk": "NemoChonk Nano 95B MXFP4_MOE", "qwen4": "Qwen4 35B-A3B U
           "flash-next": "Qwen3.8-Flash-Next UD-Q4_K_XL", "deepseek": "DeepSeek V4.1 Flash 1214 GSQ-RCO IQ2_XXS",
           "gemma-31b-qat": "Gemma 4 31B QAT UD-Q4_K_XL", "gemma-31b": "Gemma 4 31B Q4_K_S", "gemma-26b-qat": "Gemma 4 26B-A4B QAT UD-Q4_K_XL", "gemma-26b": "Gemma 4 26B-A4B UD-Q4_K_M", "gemma-26b-8bit": "Gemma 4 26B-A4B UD-Q8_K_XL",
           "minicpm": "MiniCPM-o 5.5 Q4_K_M", "minicpm-3bit": "MiniCPM-o 5.5 mix_q3gud_im", "minicpm-8bit": "MiniCPM-o 5.5 Q8_0"}
-KNOWN = ("ctx", "kv-spill", "kv-window", "kv", "reserve", "card", "ram", "table", "ssd", "learn", "park", "eyes", "draft", "guess", "swaps", "belt", "chunk", "prefill-cpu-cost", "threads", "slots", "turns", "keep-chats", "lan", "picture-tokens", "temp", "top-p", "voice")
+KNOWN = ("ctx", "kv-spill", "kv-window", "kv", "reserve", "card", "ram", "table", "ssd", "learn", "park", "eyes", "draft", "guess", "swaps", "belt", "chunk", "prefill-cpu-cost", "threads", "slots", "turns", "keep-chats", "lan", "lan-bind", "lan-port", "picture-tokens", "temp", "top-p", "hosts", "voice")
 # The options that may come from settings.json are those above. The command line is not limited to them.
 # A restart may come from another terminal, which may not have these. So they are kept from the start before.
 KEPT = re.compile(r"(PYROCLAST_(?!PAGE)|HSA_|HIP_|ROCR_|GPU_|AMD_)\w+|LD_LIBRARY_PATH|PYTHONPATH")
@@ -57,7 +57,7 @@ def chosen(name, given):
     have = {x.split("=")[0] for x in given}
     try:
         with open(os.path.join(ROOT, "settings.json"), encoding="utf-8-sig") as f: mine = json.load(f).get(name) or {}
-        return [x for o, v in mine.items() if o in KNOWN and "--" + o not in have and re.fullmatch(r"[\w.]+", str(v)) and (o != "kv-window" or mine.get("kv-spill")) for x in ("--" + o, str(v))]
+        return [x for o, v in mine.items() if o in KNOWN and "--" + o not in have and re.fullmatch(r"\w[\w.-]*(,\w[\w.-]*)*" if o == "hosts" else r"[\w.]+", str(v)) and (o != "kv-window" or mine.get("kv-spill")) for x in ("--" + o, str(v))]
     except FileNotFoundError: return []
     except (OSError, ValueError, AttributeError): say(name, "settings.json cannot be read and is ignored"); return []
 
@@ -115,9 +115,17 @@ def stop():
     return False
 
 
-def open_page(name, env):
+def shown(args):
+    """Options for the log and the terminal, without the key."""
+    return " ".join("..." if i and args[i - 1] == "--api-key" else "--api-key=..." if x.startswith("--api-key=") else x for i, x in enumerate(args))
+
+
+def open_page(name, env, line=()):
     """The page in the browser: opened once, however often this is called. PYROCLAST_PAGE=0 switches it off."""
+    if "--ui" in line and value(line, "--ui", "on") != "off": say(name, "the page: http://{}:{}".format(*address(line))); return  # the server has it itself
     if os.environ.get("PYROCLAST_PAGE") == "0": return
+    key = value(line, "--api-key", None)
+    if key: env = {**env, "PYROCLAST_API_KEY": key}  # the page asks the server too
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")): say(name, "the page: http://127.0.0.1:8090 (from another PC: ssh -L 8090:127.0.0.1:8090)")
     subprocess.Popen([EXE, "ui", "--aside", "on"], cwd=ROOT, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -126,7 +134,7 @@ def start(name, model, given, again):
     if not os.path.exists(EXE): say(name, f"not built: {EXE} (run cargo build --release)"); return 1
     opts = chosen(name, given)
     line = [EXE, "serve", "--model", model, *opts, *given]; host, port = address(line)
-    if not again and line in servers().values(): open_page(name, {}); say(name, "already running"); return 0
+    if not again and line in servers().values(): open_page(name, {}, line); say(name, "already running"); return 0
     env = {k: v for k, v in os.environ.items() if KEPT.fullmatch(k)}
     if again: env = {**last().get("env", {}), **env}
     if not stop(): say(name, "the old Pyroclast process does not end"); return 1
@@ -135,11 +143,11 @@ def start(name, model, given, again):
         if s.connect_ex((host, port)) == 0: say(name, f"port {port} is used by another program"); return 1
     for f in ("server", "engine"):
         if os.path.exists(f"{LOGS}/{f}.log"): os.replace(f"{LOGS}/{f}.log", f"{LOGS}/{f}.prev.log")
-    say(name, f"starting Pyroclast ({MODELS.get(model, model)}) on http://{host}:{port}/v1" + (f", options: {' '.join(opts + given)}" if opts or given else ""))
+    say(name, f"starting Pyroclast ({MODELS.get(model, model)}) on http://{host}:{port}/v1" + (f", options: {shown(opts + given)}" if opts or given else ""))
     with open(f"{LOGS}/server.log", "wb") as out, open(f"{LOGS}/engine.log", "wb") as err:  # a session of its own: closing the terminal does not end it
         p = subprocess.Popen(line, cwd=ROOT, env={**os.environ, **env}, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
     with open(os.open(NOTE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf8") as f: json.dump(dict(pid=p.pid, env=env, name=name, model=model, args=given), f)
-    open_page(name, env)
+    open_page(name, env, line)
     for i in range(300):
         time.sleep(1)
         if p.poll() is not None:

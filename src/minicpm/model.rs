@@ -46,6 +46,8 @@ struct Plan { blocks: Vec<Block>, norm: Ptr, head: Mat, rot: Ptr }
 const FOUR: (bool, bool, bool) = (true, false, false); // what the loader calls a file with experts that are neither NVFP4 nor i-quants
 
 impl Model {
+    /// What stays on the SSD besides experts: nothing.
+    pub fn ssd_bytes(&self) -> usize { 0 }
     /// Whether the file can run: from the header alone.
     pub fn fits(g: &Gguf) -> Result<(), String> {
         if !super::known(g) { return Err("not a MiniCPM-o 5.5 file".into()); }

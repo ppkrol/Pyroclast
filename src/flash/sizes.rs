@@ -21,6 +21,7 @@ pub const FIRST: usize = 20;
 pub const KQ_COST: (f64, f64) = (20.0, 4.4); // what reads prompts fastest on that PC: an expert from RAM alone takes 46
 pub const KQ_TIMED: (f64, f64) = (46.4, 152.4);
 pub const PLE_W: usize = 160;
-pub const PLE_ROWS: usize = 320001536;
 pub const PLE_SIZE: [u32; 16] = [20000003, 20000023, 20000033, 20000047, 20000059, 20000063, 20000069, 20000077, 20000081, 20000093, 20000107, 20000147, 20000153, 20000159, 20000161, 20000171];
 pub const PLE_FROM: [u32; 16] = [0, 20000003, 40000026, 60000059, 80000106, 100000165, 120000228, 140000297, 160000374, 180000455, 200000548, 220000655, 240000802, 260000955, 280001114, 300001275];
+// The number of rows the kernels can address, equal to the sum of PLE_SIZE.
+pub const PLE_KERNEL_ROWS: usize = (PLE_FROM[15] + PLE_SIZE[15]) as usize;

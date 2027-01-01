@@ -380,7 +380,7 @@ KERNEL WG(128) void p_mul(PMulArgs a) {
     const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * 128;
     Acc<4, 4> c;
     gemm<ANYT, 2, 2, 4, 4, 32>(m, a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c, 0, AnyRows<false, false>{{a.w, a.fmt}, {}, a.N, a.K, r0});
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v; });
 }
 // The same with twice the rows and columns at a time: a fifth faster for the attention's output, whose rows are 4096 or 8192 long, not for shorter ones.
 KERNEL WG(256) void p_mul_wide(PMulArgs a) {
@@ -388,17 +388,17 @@ KERNEL WG(256) void p_mul_wide(PMulArgs a) {
     const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * 256;
     Acc<4, 4> c;
     gemm<ANYT, 2, 4, 4, 4, 64>(m, a.w, 0, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c, 0, AnyRows<false, false>{{a.w, a.fmt}, {}, a.N, a.K, r0});
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = v; });
 }
 // gelu(gate) * up of the results of a wave, whose four blocks of rows are gate, gate, up, up. store(token in tile, row, value).
 template <class Store> DEV void pair_out(const Acc<4, 4>& c, Store store) {
-    const int l = tid(), wave = l >> 5, n = l & 31;
+    const int n = tid() & 31;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
         for (int i = 0; i < 2; ++i)
 #pragma unroll
-            for (int q = 0; q < 8; ++q) store(mm_token((wave & 1) * 64 + j * 16, n, q), (wave >> 1) * 32 + i * 16 + (n & 15), gelu(c.c[j][i][q]) * c.c[j][i + 2][q]);
+            for (int q = 0; q < 8; ++q) store(mm_token(c.t0 + j * 16, n, q), c.n0 / 2 + i * 16 + (n & 15), gelu(c.c[j][i][q]) * c.c[j][i + 2][q]);
 }
 // The dense part's first half; the zeros behind it are written once and stay. y: [token][MIDP].
 struct PDenseArgs { const u8* gate; const u8* up; const f16* x; f16* y; i32 T, fg, fu, pad; };
@@ -443,5 +443,5 @@ KERNEL WG(256) void p_expert2(ExpertArgs a) {
     const int r0 = gid() * 256;
     Acc<4, 4> c;
     gemm<ANYT, 2, 4, 4, 4, 64, true>(m, g.expert, 0, XM, r0, H, g.cnt, [&](int t) { return a.inter + (i64)(g.off + t) * XM; }, c, 0, AnyRows<false, true>{any_down(g.expert, a.kind), {}, H, XM, r0});
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v; });
 }

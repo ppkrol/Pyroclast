@@ -9,6 +9,9 @@ ENV PYROCLAST_ROCM=/opt/rocm/core-10.2
 
 FROM base AS build
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+# build.rs finds ccache by itself. It keeps the GPU code from one build to the next, so that much of it need not be compiled again.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ccache && rm -rf /var/lib/apt/lists/*
+ENV CCACHE_DIR=/ccache
 RUN curl -sSfL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 WORKDIR /build
 # The Rust version the project names, in a layer of its own so that source changes do not fetch it again.
@@ -17,13 +20,15 @@ RUN rustup toolchain install
 COPY . .
 # Optional: build the GPU code for your chip only, for example --build-arg CHIPS=gfx1100
 ARG CHIPS=
-RUN if [ -n "$CHIPS" ]; then export PYROCLAST_CHIPS="$CHIPS"; fi; cargo build --release
+RUN --mount=type=cache,target=/ccache if [ -n "$CHIPS" ]; then export PYROCLAST_CHIPS="$CHIPS"; fi; ccache -z; cargo build --release && ccache -s
 
 # The whole ROCm image with Pyroclast in it, in case the small one lacks something: --target full
 FROM base AS full
 # On Linux, Python with Pillow opens the pictures of a chat.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-pil && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/target/release/pyroclast /usr/local/bin/pyroclast
+# a new volume takes over these rights, whoever PUID is
+RUN mkdir -m 1777 /notes
 ENTRYPOINT ["pyroclast"]
 
 # The HIP runtime and what it loads, without compilers and headers.
@@ -38,4 +43,6 @@ ENV PYROCLAST_ROCM=/opt/rocm/core-10.2
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-pil && rm -rf /var/lib/apt/lists/*
 COPY --from=rocm-runtime /runtime/ /
 COPY --from=build /build/target/release/pyroclast /usr/local/bin/pyroclast
+# a new volume takes over these rights, whoever PUID is
+RUN mkdir -m 1777 /notes
 ENTRYPOINT ["pyroclast"]

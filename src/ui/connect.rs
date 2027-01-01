@@ -89,7 +89,7 @@ fn line(e: &str, text: &str) -> String {
 }
 fn mine(j: &J) -> Option<&J> { j.get("providers")?.get(ID) }
 
-/// Writes in one go, with the rights of the old file: there may be keys in it. A link stays a link.
+/// Writes in one go, with the rights of the old file: there may be keys in it, so a new one is for its owner alone. A link stays a link.
 fn store(file: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     let real = std::fs::canonicalize(file).unwrap_or(file.into());
@@ -98,7 +98,11 @@ fn store(file: &Path, text: &str) -> Result<(), String> {
     let new = real.with_file_name(name);
     let go = || {
         let mut f = std::fs::File::create(&new)?;
-        if let Ok(m) = std::fs::metadata(&real) { std::fs::set_permissions(&new, m.permissions())?; }
+        match std::fs::metadata(&real) {
+            Ok(m) => std::fs::set_permissions(&new, m.permissions())?,
+            #[cfg(unix)] Err(_) => std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o600))?,
+            #[cfg(not(unix))] Err(_) => {}
+        }
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         drop(f);
@@ -273,6 +277,14 @@ fn section(old: Option<&J>, add: &[Entry], wrote: &[String], url: &str) -> Resul
     set(&mut o, "models", J::Obj(models));
     Ok(Some(J::Obj(o)))
 }
+/// The same with the key of --api-key, which opencode has to send. Without one nothing changes.
+fn with_key(j: Option<J>, key: Option<&str>) -> Option<J> {
+    let (Some(J::Obj(mut o)), Some(k)) = (j.clone(), key) else { return j };
+    let mut s = match o.iter().find(|x| x.0 == "settings") { Some((_, J::Obj(s))) => s.clone(), _ => vec![] };
+    set(&mut s, "apiKey", J::Str(k.into()));
+    set(&mut o, "settings", J::Obj(s));
+    Some(J::Obj(o))
+}
 /// What a file's name says beyond its family: "Qwen4-35B-A3B-Unbound" of Qwen4 35B-A3B is "Unbound".
 fn beyond(title: &str, family: &str) -> String {
     let plain = |s: &str| s.replace(['-', '_'], " ").to_ascii_lowercase(); // as long as before
@@ -294,7 +306,7 @@ fn entries(ui: &Ui, l: &Link) -> Option<Vec<Entry>> {
     }
     Some(out)
 }
-fn url(ui: &Ui) -> String { format!("http://127.0.0.1:{}/v1", ui.engine[0]) }
+fn url(ui: &Ui) -> String { format!("http://{}/v1", ui.api) }
 
 /// Brings opencode's list up to date. `on`: with our models or without them. Writes only if something changes.
 fn write(ui: &Ui, l: &mut Link, dir: &Path, on: bool) -> Result<(), String> {
@@ -307,7 +319,7 @@ fn write(ui: &Ui, l: &mut Link, dir: &Path, on: bool) -> Result<(), String> {
         add = all.into_iter().filter(|e| !there.iter().any(|t| t.1.eq_ignore_ascii_case(&e.name))).collect();
     }
     let old = says.iter().find_map(mine);
-    let new = section(old, &add, &l.wrote, &url)?;
+    let new = with_key(section(old, &add, &l.wrote, &url)?, ui.key.as_ref().filter(|_| !add.is_empty()).map(|k| k.text()));
     let names: Vec<String> = add.into_iter().map(|e| e.name).collect();
     if new.as_ref() != old {
         let to = put(text.as_deref().unwrap_or(""), new.as_ref()).map_err(|e| format!("{} was not changed: {e}", file.display()))?;
@@ -364,7 +376,7 @@ pub fn state(ui: &Ui) -> String {
     let at = |e: &Entry| there.iter().find(|t| t.1.eq_ignore_ascii_case(&e.name)).map(|t| t.0.clone());
     let list: Vec<String> = all.iter().flatten().map(|e| format!("{{\"family\":{},\"short\":{},\"ctx\":{},\"by\":{}}}", q(e.family), q(if e.short.is_empty() { e.family } else { &e.short }), l.ctx.get(&e.name).map_or("null".into(), |c| c.to_string()), at(e).map_or("null".into(), |t| q(&t)))).collect();
     let new: Vec<Entry> = all.iter().flatten().filter(|e| at(e).is_none()).cloned().collect();
-    let text = section(None, &new, &[], &url).ok().flatten().map_or(String::new(), |j| Look { line: "\n", step: "  ".into() }.json(&obj(vec![("providers", J::Obj(vec![(ID.into(), j)]))]), 0));
+    let text = with_key(section(None, &new, &[], &url).ok().flatten(), ui.key.as_ref().map(|k| k.text())).map_or(String::new(), |j| Look { line: "\n", step: "  ".into() }.json(&obj(vec![("providers", J::Obj(vec![(ID.into(), j)]))]), 0));
     let trouble = if l.trouble.is_empty() { &bad } else { &l.trouble };
     let copy = copy_of(&file);
     format!("{{\"found\":{},\"on\":{},\"busy\":{},\"file\":{},\"copy\":{},\"trouble\":{},\"models\":[{}],\"text\":{}}}", installed(&dir), l.on, all.is_none(), q(&file.to_string_lossy()), if copy.is_file() { q(&copy.to_string_lossy()) } else { "null".into() }, q(trouble), list.join(","), q(&text))
@@ -404,6 +416,17 @@ mod tests {
         for t in ["{\n  \"a\": 1\n}\n", "{\r\n  \"providers\": {\r\n    \"x\": {}\r\n  },\r\n  \"b\": 2\r\n}"] { assert_eq!(put(&put(t, Some(&ours)).unwrap(), None).unwrap(), t); }
         for bad in ["{", "[]", "{\"providers\": 5}", "{\"a\" 1}", "nothing"] { assert!(put(bad, Some(&ours)).is_err(), "{bad}"); }
         assert!(put("", Some(&ours)).unwrap().contains("$schema"));
+    }
+    #[test] fn the_key_goes_along() {
+        let j = section(None, &[e("A", 8192)], &[], URL).unwrap();
+        assert_eq!(with_key(j.clone(), None), j);
+        let k = with_key(j, Some("abc"));
+        assert_eq!(k.as_ref().unwrap().get("settings").unwrap().python(), format!("{{\"baseURL\": \"{URL}\", \"timeout\": false, \"apiKey\": \"abc\"}}"));
+        // read again it is what would be written: nothing to do. Another key takes its place
+        let again = with_key(section(k.as_ref(), &[e("A", 8192)], &["A".to_string()], URL).unwrap(), Some("abc"));
+        assert_eq!(again, k);
+        assert_eq!(with_key(again, Some("new")).unwrap().get("settings").unwrap().get("apiKey").unwrap().str(), Some("new"));
+        assert!(with_key(None, Some("abc")).is_none());
     }
     #[test] fn what_is_written_by_hand_stays() {
         let hand = read(r#"{"name": "Mine", "settings": {"baseURL": "http://localhost:8083/v1", "x": 1}, "models": {"mine": {"modelID": "B"}, "A": {"name": "My A", "limit": {"context": 1}}, "Gone": {}}}"#);

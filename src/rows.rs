@@ -27,6 +27,7 @@ struct Shared { place: Place, queue: Mutex<VecDeque<Arc<Batch>>>, wake: Condvar,
     token: AtomicUsize, born: std::time::Instant }
 pub struct Rows { s: Arc<Shared>, /// random reads per second, measured at the start
     pub speed: f64 }
+impl Rows { pub fn bytes(&self) -> usize { self.s.place.row * self.s.place.rows } }
 
 struct Job { row: u32, from: u32, n: u32 }
 /// A read that fails is tried again so many times, about 20 seconds in all: a virus scanner or a resting drive may refuse for a moment.

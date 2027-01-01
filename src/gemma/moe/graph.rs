@@ -19,6 +19,7 @@ const MAIL: usize = 16384;
 const TURNS: bool = false;
 const HINT: usize = 0;
 const SSD_CHUNK: usize = 8192;
+const LONG_CHUNK: usize = 16384; // of a long prompt, if there is room: larger ones are no faster here
 const MAX_PARTS: usize = PARTS;
 const ABATCH: usize = 128;
 const SHARES: bool = false;

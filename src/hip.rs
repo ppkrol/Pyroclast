@@ -108,6 +108,29 @@ fn less(had: f64, most: Option<f64>) -> String {
 /// For tests: as if HIP had returned this error.
 pub fn pretend(r: i32) { ck(r, "nothing, for a test") }
 
+/// ROCm only says that it finds no card. On Linux the reason is mostly one of the two files through which it talks to the card.
+#[cfg(windows)] fn no_card() -> String { String::new() }
+#[cfg(not(windows))]
+fn no_card() -> String {
+    let boxed = ["/.dockerenv", "/run/.containerenv"].iter().any(|p| Path::new(p).exists());
+    let cards: Vec<PathBuf> = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
+    // for each of them whether it may be used, may not, or is missing. /dev/kfd answers with EINVAL if there is no card behind it
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    let ask = |p: &Path| match std::fs::OpenOptions::new().read(true).write(true).open(p) { Err(e) if e.kind() == NotFound => None, Err(e) if e.kind() == PermissionDenied => Some(false), _ => Some(true) };
+    let (file, there) = match ask(Path::new("/dev/kfd")) {
+        Some(true) if cards.iter().any(|c| ask(c) == Some(true)) => return String::new(),
+        Some(true) => cards.first().map_or(("/dev/dri/renderD*".into(), false), |c| (c.display().to_string(), true)),
+        x => ("/dev/kfd".to_string(), x.is_some()),
+    };
+    let group = std::fs::metadata(&file).map_or(0, |m| std::os::unix::fs::MetadataExt::gid(&m));
+    match (there, boxed) {
+        (true, true) => format!("\n{file} belongs to the group {group}, and the container is not in it. On the PC, tools/docker_env.sh writes the right groups to .env, or set RENDER_GID={group} there."),
+        (true, false) => format!("\nYour user may not use {file}. Usually this helps, followed by a new login: sudo usermod -aG render,video $USER"),
+        (false, true) => format!("\n{file} is not in the container. It has to be started with --device /dev/kfd --device /dev/dri, as compose.yaml does."),
+        (false, false) => format!("\n{file} is missing: the amdgpu driver does not run, or without its part for calculations. A newer kernel usually has it."),
+    }
+}
+
 /// Finds the ROCm folder: PYROCLAST_ROCM, or `rocm-10.2` (Windows) / `rocm` (Linux) beside any parent folder of the program; on Linux then
 /// /opt/rocm and what HIP_PATH or ROCM_PATH name. Not so on Windows: these often name an older ROCm, and the driver brings a library that fits.
 pub fn rocm_dir() -> Option<PathBuf> {
@@ -248,11 +271,15 @@ pub fn init(want: Option<usize>) -> Result<(), String> {
     };
     #[cfg(not(windows))]
     let m = {
-        let lib = if let Ok(p) = std::env::var("PYROCLAST_HIP") { PathBuf::from(p) }
-            else { match rocm_dir().and_then(|d| hip_library_in(&d)) { Some(p) => p, None => PathBuf::from("libamdhip64.so") } };
-        let c = CString::new(lib.to_string_lossy().into_owned()).unwrap();
-        // RTLD_NOW: everything resolved up front; $ORIGIN lets the runtime find the libraries beside it.
-        let m = unsafe { dlopen(c.as_ptr(), RTLD_NOW) };
+        let open = |lib: &Path| {
+            let c = CString::new(lib.to_string_lossy().into_owned()).unwrap();
+            // RTLD_NOW: everything resolved up front; $ORIGIN lets the runtime find the libraries beside it.
+            unsafe { dlopen(c.as_ptr(), RTLD_NOW) }
+        };
+        let mut lib = std::env::var_os("PYROCLAST_HIP").map(PathBuf::from).or_else(|| hip_library_in(&rocm_dir()?)).unwrap_or("libamdhip64.so.7".into());
+        let mut m = open(&lib);
+        // a distribution has it among its own libraries: the name without a number comes only with the files for developers
+        if m.is_null() && lib == Path::new("libamdhip64.so.7") { lib = "libamdhip64.so".into(); m = open(&lib); }
         if m.is_null() {
             let why = unsafe { dlerror() };
             let why = if why.is_null() { "unknown error".into() } else { unsafe { CStr::from_ptr(why) }.to_string_lossy().into_owned() };
@@ -263,7 +290,7 @@ pub fn init(want: Option<usize>) -> Result<(), String> {
     unsafe {
         let a = Api::load(m)?;
         let _ = API.set(a);
-        try_ck((api().hipInit)(0), "hipInit")?;
+        try_ck((api().hipInit)(0), "hipInit").map_err(|e| e + &no_card())?;
         let _ = GPU.set(choose(want, Gpu::all(), |chip| CODES.iter().any(|c| c.0 == chip))?);
         #[cfg(not(windows))]
         if gpu().chip.starts_with("gfx103") && std::env::var_os("GPU_MAX_HW_QUEUES").is_none() { eprintln!("  RDNA 2 on Linux: if a prompt hangs, set the environment variable GPU_MAX_HW_QUEUES to 1 and start again"); }
@@ -272,6 +299,14 @@ pub fn init(want: Option<usize>) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Whether reading a prompt may copy busy experts from the staging ring to slots of their own size, inside the card. Only files with experts of
+/// several sizes need that; others swap slot numbers. PYROCLAST_CARD_COPIES=off leaves it out, and the experts come from RAM again: with these copies an
+/// RX 6800 XT under Windows dropped off the PCIe bus within minutes, without them it did not. The cause is not known.
+pub fn card_copies() -> bool { static ON: OnceLock<bool> = OnceLock::new(); *ON.get_or_init(|| copies(std::env::var("PYROCLAST_CARD_COPIES").ok().as_deref())) }
+fn copies(asked: Option<&str>) -> bool { !matches!(asked.map(str::trim), Some("off" | "0")) }
+#[cfg(test)]
+#[test] fn copies_unless_switched_off() { for (asked, want) in [(None, true), (Some(""), true), (Some("on"), true), (Some("off"), false), (Some("0"), false)] { assert_eq!(copies(asked), want, "{asked:?}"); } }
 
 /// Every thread that calls HIP binds the device once.
 pub fn bind_thread() { ck(unsafe { (api().hipSetDevice)(gpu().index) }, "hipSetDevice"); }

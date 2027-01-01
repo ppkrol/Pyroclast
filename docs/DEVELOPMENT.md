@@ -4,10 +4,10 @@
 
 | Where | What |
 | --- | --- |
-| `src/engine.rs` | the engine of NemoChonk and Qwen4: reading, writing, expert cache, guessing |
-| `src/nemochonk/`, `src/qwen4/` | each model's weights, its layers and its experts on the processor (`avx512.rs`, `avx2.rs`) |
+| `src/engine.rs` | the engine of all models with experts: reading, writing, expert cache, guessing. It is compiled once for each of them |
+| `src/nemochonk/`, `src/qwen4/`, `src/flash/` (Qwen3.8-Flash-Next), `src/deepseek/`, `src/gemma/moe/` | each of these models: its weights, its layers and its experts on the processor (`avx512.rs`, `avx2.rs`) |
 | `src/source.rs` | files from the chat the way the model would write them, for guesses |
-| `src/muse/` | Muse Glimmer: its own engine, draft model, chat layout and picture reader |
+| `src/muse/`, `src/gemma/dense/` | Muse Glimmer and Gemma 4 31B, which have no experts: engines of their own |
 | `kernels/` | the GPU code (C++/HIP), compiled by `build.rs` |
 | `src/picture.rs`, `src/qwen4/eyes.rs` | opening pictures; the picture readers |
 | `src/grammar.rs` | JSON schemas as rules for the next token |
@@ -31,6 +31,17 @@ python tools\readme_art.py                # redraws the charts from the saved re
 
 The build contains GPU code for the cards in your PC only. `PYROCLAST_CHIPS=all` builds for all 13 chips (use it for a program that others are to run; it takes many times as long), `PYROCLAST_CHIPS=gfx1201` (a list with commas) for certain ones. `PYROCLAST_KERNELS=muse` (also a list; the names are in `build.rs`) builds the kernels of one model only; such a program refuses the other models, and its `probe` command needs `nemochonk,probe` too.
 The kernel compiles go through `ccache` when it is on PATH; `PYROCLAST_CCACHE=0` turns that off and `PYROCLAST_CCACHE=<path>` names one.
+
+For packages, and wherever ROCm is not in one folder, the build also takes the variables that other HIP projects use:
+
+| Variable | |
+| --- | --- |
+| `ROCM_PATH`, `HIP_PATH` | ROCm's folder, if neither `PYROCLAST_ROCM` nor a ROCm folder beside the repository says where it is. They count more than `/opt/rocm` |
+| `HIPCXX` | the compiler: AMD's `clang++` or `amdclang++`, not `hipcc` |
+| `HIP_DEVICE_LIB_PATH` | the folder with the device libraries (`ocml.bc` and others). Without it they are looked for below ROCm's folder, and then by the compiler itself |
+| `GPU_TARGETS`, `AMDGPU_TARGETS` | the chips, with commas, semicolons or spaces between them, if `PYROCLAST_CHIPS` is not set. Chips that Pyroclast has no kernels for are left out |
+
+The program is not linked against ROCm: it loads `libamdhip64.so.7` when it starts, from ROCm's folder or else from the system's own libraries. `ldd` does not show that, so a package has to name it as a dependency.
 
 Stop the server before `same` and `check`: only one engine fits on the graphics card. Both use the engine's own source as
 text unless you pass `--text FILE`; compare two versions with the same file. The rules for changes are in [AGENTS.md](../AGENTS.md).

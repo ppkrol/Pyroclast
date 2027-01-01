@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::*};
 use std::sync::Mutex;
 
 pub use super::sizes::{AH, ATTN, BLOCKS, EXPERTS, H, HG, HV, JOIN, KX, LOW, NEXT, PLE_SIZE, PLE_W};
-use super::sizes::{NAME, PLE_FROM, PLE_ROWS};
+use super::sizes::{NAME, PLE_FROM, PLE_KERNEL_ROWS};
 pub const WIDE: usize = 4 * H; // the four residual streams
 pub const VOCAB: usize = 248320;
 pub const MOE: usize = BLOCKS;
@@ -96,6 +96,7 @@ pub struct Model {
     pub draft: Option<Draft>,
     pub rows: Option<Rows>,   // the n-gram table, if it stays on the SSD
 }
+impl Model { pub fn ssd_bytes(&self) -> usize { self.rows.as_ref().map_or(0, Rows::bytes) } }
 /// The draft head ("MTP"): one more attention + MoE block that guesses the next token from the model's four residual streams.
 pub struct Draft { pub ne: Ptr, pub nh: Ptr, pub join: Mat, pub amix: Mix, pub attn: Attn, pub fmix: Mix, pub moe: Moe, pub head_mix: Mix }
 unsafe impl Send for Model {}
@@ -170,6 +171,13 @@ fn ple_ty_ok(ty: u32, four: bool, nv: bool) -> Result<PleKind, String> {
     if native != gguf::Q8_0 { allowed.push("Q8_0"); }
     allowed.push("BF16");
     Err(format!("per_layer_token_embd.weight: type {ty} is not supported; allowed types: {}", allowed.join(", ")))
+}
+/// The rows in the file, provided they cover every row the kernels can address. Extra rows are ignored by the kernels.
+fn ple_rows(t: &Tensor) -> Result<usize, String> {
+    if t.dims.len() != 2 || t.dims[0] != PLE_W || t.dims[1] < PLE_KERNEL_ROWS {
+        return Err(format!("per_layer_token_embd.weight: expected {} x at least {PLE_KERNEL_ROWS}, found {:?}", PLE_W, t.dims));
+    }
+    Ok(t.dims[1])
 }
 /// Values of a tensor in a K format as Q8_0 blocks: rounds, so only for the draft head, whose guesses are all checked. Q4_0 fits exactly.
 fn as_q8(t: &Tensor, d: &[u8]) -> Vec<u8> {
@@ -621,7 +629,8 @@ impl Model {
         let few = Self::few(g).and_then(|f| { let s = Self::few_sort(g); Self::fits(g, f, s).map(|_| (f, s)) });
         if few.is_ok() && std::env::var("PYROCLAST_ANY").as_deref() != Ok("1") { return few; }
         let t = g.tensor("per_layer_token_embd.weight").map_err(|e| format!("{e}: if it is in a file of its own, name that with --ple"))?;
-        if !(gguf::is_table(t.ty) && t.ty != gguf::F8 || gguf::is_more_table(t.ty)) || t.dims != [PLE_W, PLE_ROWS] { return Err(format!("{}: type {} {:?} is not supported", t.name, t.ty, t.dims)); }
+        if !(gguf::is_table(t.ty) && t.ty != gguf::F8 || gguf::is_more_table(t.ty)) { return Err(format!("{}: type {} {:?} is not supported", t.name, t.ty, t.dims)); }
+        ple_rows(t)?;
         let f = (true, false, false, PleKind::Native);
         Self::fits(g, f, Sort::Any).map(|_| (f, Sort::Any))
     }
@@ -634,7 +643,7 @@ impl Model {
         if NEXT && !four { return Err(format!("blk.0.ffn_gate_exps.weight: type {ty} is not supported here")); } // it has kernels for UD-Q4_K_XL, and those of any.rs
         let t = g.tensor("per_layer_token_embd.weight").map_err(|e| format!("{e}: if it is in a file of its own, name that with --ple"))?;
         let kind = ple_ty_ok(t.ty, four || iq, nv)?;
-        if t.dims != [PLE_W, PLE_ROWS] { return Err(format!("per_layer_token_embd.weight: expected {PLE_W} x {PLE_ROWS}, found {:?}", t.dims)); }
+        ple_rows(t)?;
         Ok((four, nv, iq, kind))
     }
     fn few_sort(g: &Gguf) -> Sort {
@@ -669,7 +678,7 @@ impl Model {
     /// The n-gram table where it lies in the file.
     pub fn table(g: &Gguf) -> Result<Rows, String> {
         let t = g.tensor("per_layer_token_embd.weight")?;
-        Rows::open(Place { path: g.paths[t.file].clone(), off: t.off, row: t.bytes_of(PLE_W), rows: PLE_ROWS })
+        Rows::open(Place { path: g.paths[t.file].clone(), off: t.off, row: t.bytes_of(PLE_W), rows: ple_rows(t)? })
     }
     /// `rows`: the n-gram table, if it is to stay on the SSD.
     pub fn load(g: &Gguf, draft: Option<&Gguf>, threads: usize, rows: Option<Rows>) -> Result<Model, String> {
@@ -682,13 +691,14 @@ impl Model {
         }
         let (four, nv, iq, ple_kind) = Self::formats(g)?;
         let (table_t, sort) = (g.tensor("per_layer_token_embd.weight")?, Self::sort(g));
+        let table_rows = ple_rows(table_t)?;
         let (mixed, all) = (four && sort == Sort::Mixed, sort == Sort::Any);
         let mut l = Loader::new(g, true, (four, nv, iq), sort, false);
         let Plan { mut blocks, mut ple, mut head_mix, head, rot } = Self::plan(&mut l, ple_kind)?;
         let words = g.tensor("token_embd.weight")?;
         let raw = !all || is_float(words.ty); // as they are in the file
         for from in (0..VOCAB).step_by(4096) { let rows = 4096.min(VOCAB - from); l.jobs.push(if raw { Job::Table { name: "token_embd.weight", from, rows, to: 1 } } else { Job::Words { from, rows } }); }
-        if rows.is_none() { for from in (0..PLE_ROWS).step_by(65536) { l.jobs.push(Job::Table { name: "per_layer_token_embd.weight", from, rows: 65536.min(PLE_ROWS - from), to: 2 }); } }
+        if rows.is_none() { for from in (0..table_rows).step_by(65536) { l.jobs.push(Job::Table { name: "per_layer_token_embd.weight", from, rows: 65536.min(table_rows - from), to: 2 }); } }
         let t = std::time::Instant::now();
         let (n, table) = ((if raw { words.bytes_of(VOCAB * H) } else { kq::size(words.ty, VOCAB * H) }).next_multiple_of(4096), table_t.bytes_of(table_t.count()).next_multiple_of(4096));
         let (embed, mut embed_dev) = gpu_host(n)?;
@@ -968,13 +978,47 @@ mod tests {
     }
 
     #[test]
+    fn ple_table_rows_accept_the_kernel_bound() {
+        let file = |dims: Vec<usize>| Gguf::listed(vec![
+            Tensor { name: "blk.0.ffn_gate_exps.weight".into(), ty: gguf::Q4_K, dims: vec![H, M, EXPERTS], file: 0, off: 0 },
+            Tensor { name: "blk.0.ffn_down_exps.weight".into(), ty: gguf::Q4_K, dims: vec![M, H, EXPERTS], file: 0, off: 0 },
+            Tensor { name: "per_layer_token_embd.weight".into(), ty: gguf::IQ4_NL, dims, file: 0, off: 0 },
+        ]);
+        assert!(Model::few(&file(vec![PLE_W, PLE_KERNEL_ROWS])).is_ok());
+        let extra = file(vec![PLE_W, PLE_KERNEL_ROWS + 498]); // the HF engram file has trailing rows the kernels never read
+        assert_eq!(ple_rows(extra.tensor("per_layer_token_embd.weight").unwrap()).unwrap(), PLE_KERNEL_ROWS + 498);
+        assert!(Model::few(&extra).is_ok());
+        assert!(Model::few(&file(vec![PLE_W, PLE_KERNEL_ROWS - 1])).is_err());
+        assert!(Model::few(&file(vec![PLE_W])).is_err());
+    }
+
+    #[test]
+    fn way_reports_a_short_table_as_dimensions() {
+        let file = Gguf::listed(vec![
+            Tensor { name: "blk.0.ffn_gate_exps.weight".into(), ty: gguf::Q4_K, dims: vec![H, M, EXPERTS], file: 0, off: 0 },
+            Tensor { name: "blk.0.ffn_down_exps.weight".into(), ty: gguf::Q4_K, dims: vec![M, H, EXPERTS], file: 0, off: 0 },
+            Tensor { name: "per_layer_token_embd.weight".into(), ty: gguf::IQ4_NL, dims: vec![PLE_W, PLE_KERNEL_ROWS - 1], file: 0, off: 0 },
+        ]);
+        let e = Model::way(&file).unwrap_err();
+        assert!(e.contains("expected"), "{e}");
+        assert!(e.contains(&format!("at least {PLE_KERNEL_ROWS}")), "{e}");
+        assert!(!e.contains("is not supported"), "{e}");
+    }
+
+    #[test]
     fn ple_table_bytes() {
-        let t = |ty| gguf::Tensor { name: "per_layer_token_embd.weight".into(), ty, dims: vec![PLE_W, PLE_ROWS], file: 0, off: 0 };
+        let mut from = 0;
+        for (&size, &start) in PLE_SIZE.iter().zip(PLE_FROM.iter()) {
+            assert_eq!(from, start as usize);
+            from += size as usize;
+        }
+        assert_eq!(PLE_KERNEL_ROWS, from);
+        let t = |ty| gguf::Tensor { name: "per_layer_token_embd.weight".into(), ty, dims: vec![PLE_W, PLE_KERNEL_ROWS], file: 0, off: 0 };
         let row = |ty| t(ty).bytes_of(PLE_W);
-        if NEXT { assert_eq!((row(gguf::IQ4_NL), t(gguf::IQ4_NL).bytes_of(PLE_W * PLE_ROWS)), (90, 28_800_138_240)); return; }
+        if NEXT { assert_eq!((row(gguf::IQ4_NL), t(gguf::IQ4_NL).bytes_of(PLE_W * PLE_KERNEL_ROWS)), (90, 28_800_130_140)); return; }
         assert_eq!((row(gguf::F8), row(gguf::IQ4_NL), row(gguf::Q8_0), row(gguf::BF16)), (128, 72, 136, 256));
         let total = |ty| { let t = t(ty); t.bytes_of(t.count()) };
-        assert_eq!((total(gguf::F8), total(gguf::IQ4_NL), total(gguf::Q8_0), total(gguf::BF16)), (20_480_458_752, 11_520_258_048, 21_760_487_424, 40_960_917_504));
+        assert_eq!((total(gguf::F8), total(gguf::IQ4_NL), total(gguf::Q8_0), total(gguf::BF16)), (20_480_395_008, 11_520_222_192, 21_760_419_696, 40_960_790_016));
     }
     /// SURVEY: a text file with the tensors of many files. Says for each which way it would be loaded, or why not.
     #[test] #[ignore] fn survey() {
@@ -985,7 +1029,7 @@ mod tests {
             let name = l.next().unwrap();
             let mut g = Gguf::listed(l.map(|l| { let x: Vec<&str> = l.split(' ').collect(); Tensor { name: x[0].into(), ty: x[1].parse().unwrap(), dims: x[2].split(',').map(|d| d.parse().unwrap()).collect(), file: 0, off: 0 } }).collect());
             let alone = g.tensors.contains_key("per_layer_token_embd.weight");
-            if !alone { g.tensors.insert("per_layer_token_embd.weight".into(), Tensor { name: "per_layer_token_embd.weight".into(), ty: gguf::IQ4_NL, dims: vec![PLE_W, PLE_ROWS], file: 0, off: 0 }); }
+            if !alone { g.tensors.insert("per_layer_token_embd.weight".into(), Tensor { name: "per_layer_token_embd.weight".into(), ty: gguf::IQ4_NL, dims: vec![PLE_W, PLE_KERNEL_ROWS], file: 0, off: 0 }); }
             println!("{}{} | {name}", if alone { "" } else { "with a table from elsewhere: " }, match Model::way(&g) { Ok((f, s)) => if f.0 { format!("{s:?}") } else if f.1 { "NVFP4".into() } else if f.2 { "i-quants".into() } else { "8-bit".into() }, Err(e) => format!("NO: {e}") });
         }
     }

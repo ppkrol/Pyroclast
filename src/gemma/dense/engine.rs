@@ -30,6 +30,7 @@ use std::time::Instant;
 
 pub const WIDEST: usize = 16; // most tokens in one pass: the rows of a matrix operand
 const CHUNK: usize = 1024; // prompt tokens per pass
+const LONG_CHUNK: usize = 2048; // the same if there is room: the products of a prompt keep all of the card busy for longer, which reads 3 to 4% faster
 const BATCH: [usize; 2] = [512, 256]; // of them per attention launch, near and far
 const PARTS: [usize; 2] = [1, 4]; // parts the keys are cut into for each group of a prompt's tokens; far, all tokens of a launch share a part in the caches
 const LOGITS: usize = VOCAB; // floats per row of logits
@@ -66,8 +67,11 @@ fn full_index(layer: usize) -> usize { layer / 6 }
 #[repr(C)] #[derive(Clone, Copy)] struct Adjust { logits: Ptr, list: Ptr, n: [i32; DRAWN], rep: f32 }
 #[repr(C, align(64))] struct Out { seq: AtomicU32, token: u32, overflow: u32, max_logit: f32 }
 
+/// Tokens of a chunk from which the kernels for one format are faster than those for any, and the rows of their groups.
+const LONG: usize = 768;
+const LONG_ROWS: usize = 256;
 macro_rules! kernels { ($($n:ident)*) => { struct Kernels { $($n: Kernel,)* } impl Kernels { fn new(m: &Module) -> Kernels { Kernels { $($n: m.get(stringify!($n)),)* } } } } }
-kernels! { d_mix d_mix_ffn d_mix8 d_mix8_ffn d_sums p_mix p_mix_ffn g_words g_turn a_prep_near a_near a_join_near a_join_near_s c_prep_near c_near c_join_near c_join_near_s p_ring t_hist t_pick t_count t_emit s_adjust s_max s_gum s_sum s_pick d_stamp }
+kernels! { d_mix d_mix_ffn d_mix8 d_mix8_ffn d_sums p_mix p_mix_ffn p_one_k4 p_ffn_k4 p_one_k5 p_ffn_k5 g_words g_turn a_prep_near a_near a_join_near a_join_near_s c_prep_near c_near c_join_near c_join_near_s p_ring t_hist t_pick t_count t_emit s_adjust s_max s_gum s_sum s_pick d_stamp }
 
 /// Buffers for one pass. `sx`, `smid`: the sums of the inputs in `x` and `mid`, see kernels/mix.h. The attention's result lies where the middle of the feed-forward is written later.
 struct Scratch { h: Ptr, x: Ptr, y: Ptr, mid: Ptr, part: Ptr, dots: Ptr, logits: Ptr, hist: Ptr, meta: Ptr, cnt: Ptr, list: Ptr, red: Ptr, token: Ptr, turns: Ptr, sx: Ptr, smid: Ptr }
@@ -168,7 +172,12 @@ impl Engine {
         let k = Kernels::new(&module);
         let own = std::cell::Cell::new(m.vram + draft.as_ref().map_or(0, |d| d.vram));
         let budget = opt.card.saturating_sub((opt.reserve * (1u64 << 30) as f64) as usize);
-        let chunk = opt.chunk.clamp(256, CHUNK).max(crate::picture::GEMMA_TOKENS.load(Relaxed)); // a picture has to fit into one
+        let usual = opt.chunk.clamp(256, if opt.chunk_asked { LONG_CHUNK } else { CHUNK });
+        // The larger one must not cost any of the context that was asked for. 256 MiB are for the buffers that do not depend on it, and to spare.
+        let buffers = |c: usize| c * (6 * H + 4 * qkv(true).max(qkv(false)) + 2 * MIDDLE) + 2 * (WINDOW + c + 32) * SLOT;
+        let needed = buffers(LONG_CHUNK) + HELD + FULL_LAYERS * form.both() * opt.ctx.min(m.ctx) + (256 << 20);
+        let long = !opt.chunk_asked && opt.chunk >= CHUNK && opt.slots == 1 && opt.kv_spill == 0 && needed <= budget.saturating_sub(own.get()).min(hip::mem_info().0.saturating_sub(256 << 20));
+        let chunk = if long { LONG_CHUNK } else { usual }.max(crate::picture::GEMMA_TOKENS.load(Relaxed)); // a picture has to fit into one
         let get = |n: usize| -> Result<Ptr, String> { let n = n.next_multiple_of(256); own.set(own.get() + n); hip::try_malloc(n).map_err(|e| format!("not enough VRAM: {e}")) };
         let part = [BATCH[0] * PARTS[0] * sizes(false).0, BATCH[1] * PARTS[1] * sizes(true).0, WIDEST * UNITS * sizes(true).0].into_iter().max().unwrap() * 4;
         let sc = Scratch {
@@ -280,6 +289,12 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ the graph
+    /// For `n` tokens of a long prompt and matrices of one format: the kernels for a product, and for the middle of the feed-forward. Only for
+    /// cards with registers enough.
+    fn one(&self, m: &[Mat], n: usize) -> Option<(Kernel, Kernel)> {
+        if n < LONG || !matches!(hip::gpu().chip.as_str(), "gfx1100" | "gfx1101" | "gfx1151" | "gfx1200" | "gfx1201") || m.iter().any(|x| x.ty != m[0].ty || x.n % LONG_ROWS != 0) { return None; }
+        match m[0].ty { crate::gguf::Q4_K => Some((self.k.p_one_k4, self.k.p_ffn_k4)), crate::gguf::Q5_K => Some((self.k.p_one_k5, self.k.p_ffn_k5)), _ => None }
+    }
     /// y = W x with matrices of any formats, up to three one under the other. `bend`: for the output head.
     #[allow(clippy::too_many_arguments)]
     fn mix(&self, m: &[Mat], x: Ptr, y: Ptr, stride: usize, n: usize, scale: f32, prompt: bool, bend: bool) {
@@ -293,7 +308,17 @@ impl Engine {
             for from in (0..n).step_by(WIDEST) { sum(x + (from * m[0].k * 2) as Ptr, (n - from).min(WIDEST)); self.main.launch(self.k.d_mix, (groups(rows, MIX_ROWS), 1), 256, &Formats { x: x + (from * m[0].k * 2) as Ptr, y: y + (from * stride * 4) as Ptr, t: (n - from).min(WIDEST) as i32, ..a }); }
             return;
         }
-        if prompt { let (g, first) = hip::tiles(n, rows); return self.main.launch(self.k.p_mix, g, 128, &Formats { parts: 1 + first as i32, ..a }); }
+        if prompt {
+            let mut at = 0;
+            for m in if n < LONG { m.chunks(m.len()).collect::<Vec<_>>() } else { m.chunk_by(|a, b| a.ty == b.ty).collect() } {
+                let rows = m.iter().map(|m| m.n).sum();
+                let (k, per) = self.one(m, n).map_or((self.k.p_mix, 128), |k| (k.0, LONG_ROWS));
+                let (g, first) = hip::tiles_of(n, rows, 128, per);
+                self.main.launch(k, g, per as u32, &Formats { parts: 1 + first as i32, ..self.mix_args(m, x, y + (at * 4) as Ptr, stride, n, scale, 1, bend) });
+                at += rows;
+            }
+            return;
+        }
         if bend && self.unsummed { sum(x, n); }
         self.main.launch(if n <= NARROW { self.k.d_mix8 } else { self.k.d_mix }, (groups(rows, MIX_ROWS), parts as u32), 256, &a);
     }
@@ -314,7 +339,11 @@ impl Engine {
             }
             return;
         }
-        if prompt { let (g, first) = hip::tiles(n, 2 * MIDDLE); return self.main.launch(self.k.p_mix_ffn, g, 128, &Formats { parts: 1 + first as i32, ..a }); }
+        if prompt {
+            let (k, per) = self.one(pair, n).map_or((self.k.p_mix_ffn, 128), |k| (k.1, LONG_ROWS));
+            let (g, first) = hip::tiles_of(n, 2 * MIDDLE, 128, per);
+            return self.main.launch(k, g, per as u32, &Formats { parts: 1 + first as i32, ..a });
+        }
         self.main.launch(if n <= NARROW { self.k.d_mix8_ffn } else { self.k.d_mix_ffn }, (groups(MIDDLE, MIX_ROWS), 1), 256, &a);
     }
     fn stamp(&self, what: &'static str) { stamps::stamp(&self.main, self.k.d_stamp, what); }
@@ -1040,6 +1069,7 @@ impl crate::run::Engine for Engine {
     fn pcie(&self) -> f64 { 0.0 }
     fn max_ctx(&self) -> usize { self.ctx }
     fn vram_bytes(&self) -> usize { self.own }
+    fn model_storage(&self) -> [usize; 3] { [self.m.vram + self.draft.as_ref().map_or(0, |d| d.vram), 0, 0] }
     fn vram_experts(&self) -> usize { 0 }
     fn all_experts(&self) -> usize { 0 }
     fn lookups(&self) -> usize { 0 }

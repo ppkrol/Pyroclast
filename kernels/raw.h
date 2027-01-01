@@ -1,12 +1,12 @@
 // Weights in 1.75 to 2.3 bits as llama.cpp's files have them (IQ1_M, IQ2_XXS, IQ2_XS), read as they are: blocks of 256 weights that begin at
 // any even address. FORM 0: IQ1_M (56 bytes), 1: IQ2_XXS (66), 2: IQ2_XS (74); in the kernels built with MORE also 3: IQ1_S (50), 4: IQ2_S
-// (82), 5: IQ3_XXS (98), 6: IQ3_S (110), 7: Q2_K (84), 8: Q3_K (110), 9: MXFP4 (136: eight times a scale and 16 bytes, at any address). Only
-// whole words at their own addresses are read.
+// (82), 5: IQ3_XXS (98), 6: IQ3_S (110), 7: Q2_K (84), 8: Q3_K (110), 9: MXFP4 (136), 10: Q1_0 (36: two blocks of 128 signs and a scale each).
+// Only whole words at their own addresses are read.
 #pragma once
 #include "gemv.h"
 
 #ifdef MORE
-DEV constexpr int raw_bytes(int form) { return form == 0 ? 56 : form == 1 ? 66 : form == 2 ? 74 : form == 3 ? 50 : form == 4 ? 82 : form == 5 ? 98 : form == 7 ? 84 : form == 9 ? 136 : 110; }
+DEV constexpr int raw_bytes(int form) { return form == 0 ? 56 : form == 1 ? 66 : form == 2 ? 74 : form == 3 ? 50 : form == 4 ? 82 : form == 5 ? 98 : form == 7 ? 84 : form == 9 ? 136 : form == 10 ? 36 : 110; }
 #else
 DEV constexpr int raw_bytes(int form) { return form == 0 ? 56 : form == 1 ? 66 : 74; }
 #endif
@@ -37,7 +37,19 @@ template <int FORM, bool BIAS = false> DEV Raw raw_block(const u8* p, int c) {
     Raw r;
 #ifdef MORE
     r.o[0] = r.o[1] = 0.0f;
-    if constexpr (FORM == 9) {
+    if constexpr (FORM == 10) {
+        const u8* q = p + (c >> 2) * 18;
+        const u16* bits = (const u16*)(q + 2 + (c & 3) * 4);
+        const u32 signs = (u32)bits[0] | (u32)bits[1] << 16;
+        // As in iq_bytes, spread four sign bits into four byte selectors. A set bit means +1.
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const u32 one = ((signs >> j * 4 & 15u) * 0x00204081u) & 0x01010101u;
+            r.g.w[j] = __builtin_amdgcn_perm(0u, 0x01FFu, one);
+        }
+        r.s[0] = r.s[1] = (f32)*(const f16*)q;
+        return r;
+    } else if constexpr (FORM == 9) {
         const u8* q = p + c * 17;
         const u64 at = (u64)(q + 1);
         const u32* a = (const u32*)(at & ~3ull);

@@ -9,7 +9,10 @@ const fn o(name: &'static str, label: &'static str, who: &'static str, values: &
 /// Who moves graphics memory to RAM when the card is full.
 const MOVER: &str = if cfg!(windows) { "Windows" } else { "the driver" };
 
-pub const OPTIONS: [Opt; 31] = [
+/// The one option that is typed, not chosen: names of hosts with commas between them.
+const TYPED: &str = "hosts";
+
+pub const OPTIONS: [Opt; 32] = [
     o("ctx", "Longest chat", "nqmfdxgc", &[("", "automatic"), ("16384", "16K tokens"), ("32768", "32K tokens"), ("65536", "64K tokens"), ("98304", "96K tokens"), ("131072", "128K tokens"), ("196608", "192K tokens"), ("262144", "256K tokens"), ("393216", "384K tokens"), ("524288", "512K tokens"), ("786432", "768K tokens"), ("1048576", "1024K tokens")],
         "How long one chat can get. Shorter leaves more room on the card for experts. Your chat program has a limit of its own: it must not be higher than this one."),
     o("voice", "Voice", "c", &[("", "off"), ("on", "on")],
@@ -72,6 +75,8 @@ pub const OPTIONS: [Opt; 31] = [
         "How much the processor helps to read prompts. Pyroclast times it at the start, which is usually best. A higher number leaves more to the graphics card."),
     o("threads", "Processor threads", "nqfdxc", &[("", "automatic"), ("4", "4"), ("6", "6"), ("8", "8"), ("12", "12"), ("16", "16"), ("24", "24"), ("32", "32")],
         "How many threads calculate the experts that are not on the card. Fewer leave more of the processor to other programs. Automatic takes 16 at most."),
+    o(TYPED, "Names of your proxy", "nqmfdxgc", &[("", "none")],
+        "Only if a proxy on this PC, such as llama-swap, passes requests on to Pyroclast under a name of its own: write that name here, or several with commas between them. Web pages under these names may use the model too. localhost and plain addresses need no entry."),
 ];
 
 /// What this PC has: no larger values are offered. `card`: GiB of graphics memory.
@@ -87,7 +92,7 @@ impl Limits {
 pub fn options(l: &Limits) -> String {
     let one = |x: &Opt| {
         let values: Vec<String> = x.values.iter().filter(|v| l.allow(x.name, v.0)).map(|v| format!("[{},{}]", q(v.0), q(v.1))).collect();
-        format!("{{\"name\":{},\"label\":{},\"who\":{},\"values\":[{}],\"what\":{}}}", q(x.name), q(x.label), q(x.who), values.join(","), q(&x.what.replace("{MOVER}", MOVER)))
+        format!("{{\"name\":{},\"label\":{},\"who\":{},\"typed\":{},\"values\":[{}],\"what\":{}}}", q(x.name), q(x.label), q(x.who), x.name == TYPED, values.join(","), q(&x.what.replace("{MOVER}", MOVER)))
     };
     format!("[{}]", OPTIONS.iter().map(one).collect::<Vec<_>>().join(","))
 }
@@ -113,11 +118,14 @@ pub fn save(root: &Path, key: &str, chosen: &Chosen) -> Result<(), String> {
     if chosen.is_empty() { all.retain(|x| x.0 != key); } else if let Some(x) = all.iter_mut().find(|x| x.0 == key) { x.1 = new; } else { all.push((key.into(), new)); }
     replace(&file, &pretty(&J::Obj(all), 0))
 }
-/// Whether the model may be used from the network. Not among the options on the settings page: the switch on the Setup page explains it.
-pub fn set_lan(root: &Path, key: &str, on: bool) -> Result<(), String> {
+/// Whether the model may be used from the network, and where. Not among the options on the settings page: the switch on the Setup page explains it.
+pub const LAN: [&str; 3] = ["lan", "lan-bind", "lan-port"];
+pub fn set_lan(root: &Path, key: &str, on: bool, way: crate::server::Way) -> Result<(), String> {
     let mut chosen = load(root, key);
-    chosen.retain(|c| c.0 != "lan");
+    chosen.retain(|c| !LAN.contains(&c.0.as_str()));
     if on { chosen.push(("lan".into(), "on".into())); }
+    if !way.ip.is_unspecified() { chosen.push(("lan-bind".into(), way.ip.to_string())); }
+    if let Some(p) = way.port { chosen.push(("lan-port".into(), p.to_string())); }
     save(root, key, &chosen)
 }
 /// Writes a file in one go: whoever reads it meanwhile sees the old or the new one.
@@ -136,11 +144,19 @@ fn pretty(j: &J, deep: usize) -> String {
     }
 }
 
-fn plain(v: &str) -> bool { !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') }
+fn plain(k: &str, v: &str) -> bool {
+    let word = |v: &str, also: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || also.contains(c));
+    if k == TYPED { v.split(',').all(|n| word(n, "_.-") && !n.starts_with(['-', '.'])) } else { word(v, "_.") }
+}
+/// Names as people write them, also copied from the address bar, as `--hosts` wants them.
+fn names(v: &str) -> Result<String, String> {
+    let all: Vec<String> = v.split(|c: char| c == ',' || c.is_whitespace()).filter(|n| !n.is_empty()).map(|n| crate::server::bare(n).split('/').next().unwrap_or("").to_string()).collect();
+    match all.iter().find(|n| !plain(TYPED, n)) { Some(n) => Err(format!("'{n}' is not a name. Write it like ai.example.com")), None => Ok(all.join(",")) }
+}
 /// As options for the start. Only known names and plain values get through, as in pyroclast.ps1.
 pub fn args(chosen: &Chosen) -> Vec<String> {
     let spill = chosen.iter().any(|c| c.0 == "kv-spill"); // without it the window says nothing
-    chosen.iter().filter(|(k, v)| (k == "lan" || OPTIONS.iter().any(|o| o.name == k)) && plain(v) && (k != "kv-window" || spill)).flat_map(|(k, v)| [format!("--{k}"), v.clone()]).collect()
+    chosen.iter().filter(|(k, v)| (LAN.contains(&k.as_str()) || OPTIONS.iter().any(|o| o.name == k)) && plain(k, v) && (k != "kv-window" || spill)).flat_map(|(k, v)| [format!("--{k}"), v.clone()]).collect()
 }
 
 /// Settings from the page: only options for this model, with values that are offered or that were there before.
@@ -150,8 +166,10 @@ pub fn check(from: &J, who: char, old: &Chosen, l: &Limits) -> Result<Chosen, St
     for (k, v) in from {
         let v = v.str().ok_or("a setting is not a text")?;
         let o = OPTIONS.iter().find(|o| o.name == k && o.who.contains(who)).ok_or_else(|| format!("this model has no setting '{k}'"))?;
-        if v.is_empty() { continue; }
-        let kept = plain(v) && old.iter().any(|x| x.0 == *k && x.1 == v);
+        let typed = if k == TYPED { names(v)? } else { v.to_string() };
+        if typed.is_empty() { continue; }
+        if k == TYPED { new.push((k.clone(), typed)); continue; }
+        let kept = plain(k, v) && old.iter().any(|x| x.0 == *k && x.1 == v);
         if !kept && !o.values.iter().any(|x| x.0 == v && l.allow(k, v)) { return Err(format!("{}: '{v}' is not one of the choices", o.label)); }
         new.push((k.clone(), v.to_string()));
     }
@@ -168,20 +186,39 @@ mod tests {
 
     #[test] fn the_start_scripts_pass_them_on() {
         let (windows, linux) = (include_str!("../../pyroclast.ps1"), include_str!("../../tools/start.py"));
-        for o in &OPTIONS { assert!(windows.contains(&format!("'{}'", o.name)) && linux.contains(&format!("\"{}\"", o.name)), "{}", o.name); }
+        for o in OPTIONS.iter().map(|o| o.name).chain(LAN) { assert!(windows.contains(&format!("'{o}'")) && linux.contains(&format!("\"{o}\"")), "{o}"); }
     }
     #[test] fn only_known_and_plain_options_start() {
         let c = |x: &[(&str, &str)]| -> Chosen { x.iter().map(|x| (x.0.into(), x.1.into())).collect() };
         assert_eq!(args(&c(&[("ctx", "65536"), ("bind", "0.0.0.0"), ("kv", "int8 --bind 0.0.0.0"), ("kv-window", "4")])), ["--ctx", "65536"]);
         assert_eq!(args(&c(&[("kv-window", "4"), ("kv-spill", "2")])), ["--kv-window", "4", "--kv-spill", "2"]);
     }
+    #[test] fn names_are_typed() {
+        let ask = |s: &str| check(&J::Obj(vec![(TYPED.into(), J::Str(s.into()))]), 'q', &vec![], &PC);
+        for (typed, saved) in [("ai.example.com", "ai.example.com"), (" https://AI.example.com:8443/v1 , my_box,llama-swap ", "ai.example.com,my_box,llama-swap"), ("a b", "a,b")] {
+            let new = ask(typed).unwrap();
+            assert_eq!(new, [(TYPED.to_string(), saved.to_string())]);
+            assert_eq!(args(&new), ["--hosts", saved]);
+        }
+        assert!(ask(" , ").unwrap().is_empty());
+        for bad in ["*.example.com", "--bind", "a,-b", "[::1]", "a\"b", "a;b", "http://", "ä.example"] { assert!(ask(bad).is_err(), "{bad}"); }
+        // by hand in settings.json
+        for bad in ["a --bind 0.0.0.0", "a,--bind", "a,,b", "a, b", ""] { assert!(args(&vec![(TYPED.into(), bad.into())]).is_empty(), "{bad}"); }
+        assert!(args(&vec![("ctx".into(), "1-2".into())]).is_empty());
+    }
     #[test] fn lan_is_kept_for_one_model() {
         let d = folder("lan");
+        let (all, one) = (crate::server::Way::default(), crate::server::Way::new("192.168.1.5", Some(8099.0), 8083).unwrap());
         save(&d, "a", &vec![("ctx".into(), "65536".into())]).unwrap();
-        set_lan(&d, "a", true).unwrap();
-        set_lan(&d, "a", true).unwrap();
-        assert_eq!((args(&load(&d, "a")), args(&load(&d, "b"))), (vec!["--ctx".to_string(), "65536".into(), "--lan".into(), "on".into()], vec![]));
-        set_lan(&d, "a", false).unwrap();
+        set_lan(&d, "a", true, all).unwrap();
+        set_lan(&d, "a", true, all).unwrap();
+        assert_eq!((args(&load(&d, "a")), args(&load(&d, "b"))), (["--ctx", "65536", "--lan", "on"].map(String::from).to_vec(), vec![]));
+        set_lan(&d, "a", true, one).unwrap();
+        assert_eq!(args(&load(&d, "a")), ["--ctx", "65536", "--lan", "on", "--lan-bind", "192.168.1.5", "--lan-port", "8099"]);
+        // switched off, the address is still there for the next time
+        set_lan(&d, "a", false, one).unwrap();
+        assert_eq!(args(&load(&d, "a")), ["--ctx", "65536", "--lan-bind", "192.168.1.5", "--lan-port", "8099"]);
+        set_lan(&d, "a", false, all).unwrap();
         assert_eq!(load(&d, "a"), [("ctx".into(), "65536".into())]);
         let _ = std::fs::remove_dir_all(&d);
     }

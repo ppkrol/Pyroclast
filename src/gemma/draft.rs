@@ -7,6 +7,7 @@ use crate::hip::{self, Kernel, Module, Ptr, Stream};
 use crate::muse::mixed;
 use crate::muse::model::{run_jobs, Loader, Mat};
 use crate::run::Sampling;
+use crate::signs::Signs;
 use std::sync::atomic::{AtomicU32, Ordering::*};
 
 const H: usize = 1024;
@@ -16,6 +17,7 @@ const PARTS: usize = 4; // groups that share the columns of a matrix that ends i
 const MIDDLE_SCALE: f32 = 16.0; // 1 / MID in kernels/gturn.h
 /// Most guesses in a row.
 pub const MOST: usize = 15;
+const BIG: usize = 32; // columns of the output matrix that keep 8 bits, see kernels/signs.h
 const AHEAD: usize = 2; // guesses that are queued before it is known whether the ones before them are worth it
 
 /// How likely a guess and all before it have to be right: `bar` for the row to go on, and `ready` for one that is worked out anyway, because it was
@@ -29,9 +31,9 @@ impl Eager {
 
 struct Layer { norm: Ptr, q_norm: Ptr, post: Ptr, ffn_norm: Ptr, ffn_post: Ptr, q: Mat, out: Mat, pair: [Mat; 2], down: Mat, scale: f32 }
 #[derive(Clone, Copy)]
-struct Kernels { put: Kernel, enter: Kernel, mix: Kernel, ffn: Kernel, turn: Kernel, prep: [Kernel; 5], look: [Kernel; 5], join: [Kernel; 5], top: Kernel, list: Kernel, draw: Kernel }
-struct Scratch { word: Ptr, next: Ptr, h: Ptr, x: Ptr, y: Ptr, mid: Ptr, part: Ptr, dots: Ptr, logits: Ptr, best: Ptr, listed: Ptr, ids: Ptr, last: Ptr }
-pub struct Draft { layers: Vec<Layer>, enter: Mat, leave: Mat, head: Mat, norm: Ptr, turns: Ptr, heads: usize, wide: usize, k: Kernels, _module: Module, sc: Scratch, host: *mut [AtomicU32; 16], pub vram: usize }
+struct Kernels { put: Kernel, enter: Kernel, mix: Kernel, ffn: Kernel, turn: Kernel, prep: [Kernel; 5], look: [Kernel; 5], join: [Kernel; 5], planes: Kernel, signs: Kernel, finalists: Kernel, draw: Kernel }
+struct Scratch { word: Ptr, next: Ptr, h: Ptr, x: Ptr, y: Ptr, mid: Ptr, part: Ptr, dots: Ptr, look: Ptr, best: Ptr, scores: Ptr, ids: Ptr, last: Ptr }
+pub struct Draft { signs: Signs, layers: Vec<Layer>, enter: Mat, leave: Mat, head: Mat, norm: Ptr, turns: Ptr, heads: usize, wide: usize, k: Kernels, _module: Module, sc: Scratch, host: *mut [AtomicU32; 16], pub vram: usize }
 unsafe impl Send for Draft {}
 unsafe impl Sync for Draft {}
 
@@ -41,7 +43,11 @@ unsafe impl Sync for Draft {}
 #[repr(C)] #[derive(Clone, Copy)] struct FormatMat { w: Ptr, rows: i32, fmt: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Formats { m: [FormatMat; 3], x: Ptr, y: Ptr, t: i32, k: i32, stride: i32, limit: i32, scale: f32, parts: i32, bend: i32, pad: i32 }
 #[repr(C)] #[derive(Clone, Copy)] struct Turn { y: Ptr, wy: Ptr, h: Ptr, wx: Ptr, x: Ptr, scale: f32, parts: i32 }
-#[repr(C)] #[derive(Clone, Copy)] struct Draw { v: Ptr, part: Ptr, list: Ptr, token: Ptr, host: Ptr, inv_temp: f32, top_p: f32, u: f32, top_k: i32 }
+
+#[repr(C)] #[derive(Clone, Copy)] struct Planes { s: Signs, x: Ptr, look: Ptr }
+#[repr(C)] #[derive(Clone, Copy)] struct Sift { s: Signs, look: Ptr, best: Ptr }
+#[repr(C)] #[derive(Clone, Copy)] struct Finalists { m: FormatMat, best: Ptr, x: Ptr, y: Ptr }
+#[repr(C)] #[derive(Clone, Copy)] struct Draw { v: Ptr, best: Ptr, ids: Ptr, token: Ptr, host: Ptr, n: i32, own: i32, inv_temp: f32, top_p: f32, u: f32, top_k: i32 }
 
 /// What the model lends its draft model for a row of guesses.
 pub struct Lent<'a> {
@@ -82,17 +88,24 @@ impl Draft {
         let m = |n: &str| module.get(n);
         // for the layers near, then for the layer far with keys as they are and in fewer bits
         let far = |n: &str| -> [Kernel; 5] { std::array::from_fn(|i| if i == 0 { m(&format!("{n}_near")) } else { m(&format!("{n}_far{}", kvq::NAMES[i - 1])) }) };
-        let k = Kernels { put: m("g_put"), enter: m("g_enter"), mix: m("d_mix8"), ffn: m("d_mix8_ffn"), turn: m("g_turn"), prep: far("a_prep"), look: far("a"), join: [m("a_join_near"), m("a_join_far"), m("a_join_far_back"), m("a_join_far_back"), m("a_join_far_back")], top: m("g_top"), list: m("g_list"), draw: m("g_draw") };
+        let k = Kernels { put: m("g_put"), enter: m("g_enter"), mix: m("d_mix8"), ffn: m("d_mix8_ffn"), turn: m("g_turn"), prep: far("a_prep"), look: far("a"), join: [m("a_join_near"), m("a_join_far"), m("a_join_far_back"), m("a_join_far_back"), m("a_join_far_back")], planes: m("d_planes"), signs: m("d_signs"), finalists: m("g_finalists"), draw: m("d_draw_final") };
         let mut vram = l.vram;
         let mut get = |n: usize| -> Result<Ptr, String> { let n = n.next_multiple_of(4096); vram += n; hip::try_malloc(n).map_err(|e| format!("not enough VRAM for the draft model: {e}")) };
         let part = UNITS * heads * FAR * 4;
-        let sc = Scratch { word: get(wide * 4)?, next: get(wide.next_multiple_of(32) * 4)?, h: get(H * 4)?, x: get(2 * wide.max(H) * 2)?, y: get((heads * FAR).max(PARTS * 16 * H) * 4)?, mid: get((heads * FAR).max(MIDDLE) * 2)?, part: get(part)?, dots: get(part / NEAR * 2)?, logits: get(VOCAB * 4)?, best: get(4096)?, listed: get(4096)?, ids: get(4096)?, last: get(4096)? };
+        let sc = Scratch { word: get(wide * 4)?, next: get(wide.next_multiple_of(32) * 4)?, h: get(H * 4)?, x: get(2 * wide.max(H) * 2)?, y: get((heads * FAR).max(PARTS * 16 * H) * 4)?, mid: get((heads * FAR).max(MIDDLE) * 2)?, part: get(part)?, dots: get(part / NEAR * 2)?, look: get(4096)?, best: get(VOCAB / 256 * 4)?, scores: get(VOCAB / 256 * 4)?, ids: get(4096)?, last: get(4096)? };
         let turn = turns(g, "gemma4-assistant")?;
         let turns = get(turn.len() * 8)?;
         let s = Stream::new();
         s.copy_h2d(turns, turn.as_ptr() as _, turn.len() * 8);
         s.sync();
-        Ok(Draft { layers, enter, leave, head, norm, turns, heads, wide, k, _module: module, sc, host: hip::try_host_alloc(MOST * 64, true)? as _, vram })
+        let signs = {
+            let table = g.tensor("token_embd.weight")?;
+            let mut buf = crate::gguf::Aligned::new();
+            let d = g.read(table, 0, VOCAB * H, &mut buf)?;
+            let one = d.len() / VOCAB;
+            crate::signs::of_rows(&s, [VOCAB, H, BIG], norm, threads, &mut vram, &|r, to| for (b, to) in d[r * one..][..one].chunks_exact(mixed::bytes(table.ty)).zip(to.chunks_exact_mut(256)) { for (t, v) in to.iter_mut().zip(mixed::weights(table.ty, b)) { *t = v as f32; } })
+        };
+        Ok(Draft { signs, layers, enter, leave, head, norm, turns, heads, wide, k, _module: module, sc, host: hip::try_host_alloc(MOST * 64, true)? as _, vram })
     }
     fn mul(&self, s: &Stream, m: &Mat, x: Ptr, y: Ptr, scale: f32, parts: usize) {
         debug_assert_eq!(m.k / 32 % (8 * parts), 0);
@@ -135,17 +148,18 @@ impl Draft {
             turn(sc.y, b.ffn_post, self.layers.get(j + 1).map_or(self.norm, |x| x.norm), b.scale);
             (l.stamp)("draft: ffn");
         }
-        self.mul(s, &self.head, sc.x, sc.logits, 1.0, 1);
+        let n = (VOCAB / 256) as u32;
+        let (look, best) = (sc.look, sc.best);
+        s.launch(k.planes, (1, 1), (H / 32) as u32, &Planes { s: self.signs, x: sc.x, look });
+        s.launch(k.signs, (n, 1), 128, &Sift { s: self.signs, look, best });
+        s.launch(k.finalists, (n, 1), 32, &Finalists { m: FormatMat { w: self.head.w, rows: self.head.n as i32, fmt: mixed::kernel_format(self.head.ty) as i32 }, best, x: sc.x, y: sc.scores });
         (l.stamp)("draft: head");
         self.mul(s, &self.leave, sc.x, sc.next, 1.0, 1);
         (l.stamp)("draft: leave");
         let host = unsafe { &*self.host.add(i) };
         host[0].store(u32::MAX, Release);
-        let greedy = sp.temp <= 0.0;
-        let a = Draw { v: sc.logits, part: sc.best, list: sc.listed, token: ids + 4, host: host as *const _ as Ptr, inv_temp: if greedy { 1.0 } else { 1.0 / sp.temp }, top_p: sp.top_p, u, top_k: if greedy { 1 } else { sp.top_k } };
-        s.launch(k.top, ((VOCAB / 4096) as u32, 1), 256, &a);
-        s.launch(k.list, ((VOCAB / 4096) as u32, 1), 256, &a);
-        s.launch(k.draw, (1, 1), 256, &a);
+        // Just as the model draws, and with the random number it will use there: where the two agree, that is the same word.
+        s.launch(k.draw, (1, 1), 256, &Draw { v: sc.scores, best, ids: 0, token: ids + 4, host: host as *const _ as Ptr, n: n as i32, own: 0, inv_temp: if sp.temp > 0.0 { 1.0 / sp.temp } else { 0.0 }, top_p: sp.top_p, u, top_k: sp.top_k });
         (l.stamp)("draft: draw");
         (l.flush)();
     }

@@ -4,6 +4,6 @@ services:
   pyroclast:
     # takes "network_mode: host" out of compose.yaml, which does not go together with ports
     network_mode: !reset null
-    # Only this PC reaches the port. PUBLISH=0.0.0.0 opens it to the whole network, without a password.
+    # Only this PC reaches the port. PUBLISH=0.0.0.0 opens it to the whole network, without a password unless API_KEY is set.
     ports:
       - "${PUBLISH:-127.0.0.1}:${PORT:-8083}:${PORT:-8083}"

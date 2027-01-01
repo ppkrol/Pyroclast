@@ -149,7 +149,7 @@ async function converse() {
   } catch (e) { return finish(c, e.name === "AbortError" ? "" : e.film ? e.message : noMic(e), true); }
   if (chat.messages.some(m => m.role !== "live")) showChat(fresh());
   c.home = chat; chat.title = chat.title || `Live conversation at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-  c.ws = new WebSocket(`ws://${location.host}/api/live`);
+  c.ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
   c.ws.onopen = () => {
     const p = { mode: "full_duplex", config: {} };
     if (about) p.system_prompt = about;

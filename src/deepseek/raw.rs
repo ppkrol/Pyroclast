@@ -1,7 +1,7 @@
-// Rows of weights in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS times a vector, straight from the bytes of the model file, FP32 sums.
+// Rows of packed weights times a vector, straight from the bytes of the model file, FP32 sums.
 //
-// Qwen4's experts are sorted into another layout (qwen4/iq.rs), which takes 3.6 bits per weight. Here that would be nearly twice the
-// file's 1.6 to 3.1 bits, and memory is what DeepSeek is short of. So an expert stays as it is, wherever it lies: on the SSD, in RAM, in VRAM.
+// Qwen4's i-quants use another layout (qwen4/iq.rs) that takes 3.6 bits per weight. That would more than triple the size of Q1_0 here.
+// DeepSeek keeps the bytes of each expert as they are in the file, wherever it lies on the SSD, in RAM or in VRAM.
 //
 // A block has 256 weights of a row. It is opened first: which entry of a codebook each group of 8 weights (4 with IQ3_XXS) is, which weights are negative,
 // and what each 16 of them are multiplied by. Entry times scale is exact in f32. Every row has four sums of 16 lanes, weights 0-15, 16-31,
@@ -10,21 +10,20 @@
 // For a few tokens AVX-512 has code of its own (`few`), which multiplies a block's scales in at the end instead of first. It is as exact,
 // but adds in another order: its last bits differ from those of the code for many tokens and of AVX2.
 //
-// IQ3_S, Q2_K, Q3_K and MXFP4 (`simple`) are for files that are much larger than any RAM they were made for, where the SSD sets the pace.
-// Their rows are opened to f32 as a whole and then added up, with any number of tokens in the same order.
+// IQ3_S, Q2_K, Q3_K, MXFP4 and Q1_0 (`simple`) open whole rows to f32 and add them up in the same order for any number of tokens.
 use crate::cpu::wide;
-use crate::gguf::{f16_to_f32, IQ1_M, IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, MXFP4, Q2_K, Q3_K};
+use crate::gguf::{f16_to_f32, IQ1_M, IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, MXFP4, Q1_0, Q2_K, Q3_K};
 use crate::qwen4::{iq, kq};
 use crate::qwen4::grids::{LEVELS3X, X3_AT};
 use std::arch::x86_64::*;
 use std::sync::OnceLock;
 
 /// The formats an expert may have, in the kernels' order; those for the first three are made for them alone.
-pub const ALL: [u32; 10] = [IQ1_M, IQ2_XXS, IQ2_XS, IQ1_S, IQ2_S, IQ3_XXS, IQ3_S, Q2_K, Q3_K, MXFP4];
-const fn simple(ty: u32) -> bool { matches!(ty, IQ3_S | Q2_K | Q3_K | MXFP4) }
+pub const ALL: [u32; 11] = [IQ1_M, IQ2_XXS, IQ2_XS, IQ1_S, IQ2_S, IQ3_XXS, IQ3_S, Q2_K, Q3_K, MXFP4, Q1_0];
+const fn simple(ty: u32) -> bool { matches!(ty, IQ3_S | Q2_K | Q3_K | MXFP4 | Q1_0) }
 pub fn usual(ty: u32) -> bool { ALL[..3].contains(&ty) }
 /// Bytes of 256 weights.
-pub const fn block(ty: u32) -> usize { match ty { IQ1_S => 50, IQ1_M => 56, IQ2_XXS => 66, IQ2_XS => 74, IQ2_S => 82, IQ3_XXS => 98, IQ3_S | Q3_K => 110, Q2_K => 84, MXFP4 => 136, _ => 0 } }
+pub const fn block(ty: u32) -> usize { match ty { Q1_0 => 2 * 18, IQ1_S => 50, IQ1_M => 56, IQ2_XXS => 66, IQ2_XS => 74, IQ2_S => 82, IQ3_XXS => 98, IQ3_S | Q3_K => 110, Q2_K => 84, MXFP4 => 136, _ => 0 } }
 /// Whether the entries have their signs, as those of the codebook of IQ1_M and IQ1_S do, and no bits for them follow.
 const fn one(ty: u32) -> bool { ty == IQ1_M || ty == IQ1_S }
 /// What a format multiplies every weight by besides the block's f16.
@@ -32,16 +31,20 @@ const fn eighths(ty: u32) -> f32 { if ty == IQ3_XXS { 0.25 } else { 0.125 } }
 /// The weights of a block of the file, and one with whatever in it: for checks.
 pub fn values(ty: u32, b: &[u8]) -> Vec<f32> {
     match ty {
+        Q1_0 => b.chunks_exact(18).flat_map(|q| {
+            let d = f16_to_f32(u16::from_le_bytes([q[0], q[1]]));
+            (0..128).map(move |i| if q[2 + i / 8] >> (i % 8) & 1 != 0 { d } else { -d })
+        }).collect(),
         MXFP4 => b.chunks_exact(17).flat_map(|b| (0..32).map(|i| { let c = b[1 + i % 16] >> (i / 16 * 4) & 15; TWICE[c as usize] as f32 * e8(b[0]) * 0.5 })).collect(),
         IQ1_S | IQ3_S | Q2_K | Q3_K => kq::values(ty, b),
         _ => iq::values(ty, b),
     }
 }
 pub fn made_up(ty: u32, next: &mut impl FnMut() -> u32) -> Vec<u8> {
-    if !matches!(ty, MXFP4 | Q2_K | Q3_K) { return iq::made_up(ty, next); }
+    if !matches!(ty, MXFP4 | Q1_0 | Q2_K | Q3_K) { return iq::made_up(ty, next); }
     let mut b: Vec<u8> = (0..block(ty)).map(|_| next() as u8).collect();
     let mut half = |at: usize, next: &mut dyn FnMut() -> u32| b[at..at + 2].copy_from_slice(&(0x1000u16 | (next() & 0x0FFF) as u16 | ((next() & 1) << 15) as u16).to_le_bytes());
-    match ty { Q2_K => { half(80, next); half(82, next) } Q3_K => half(108, next), _ => for i in 0..8 { b[i * 17] = 108 + (next() % 12) as u8; } }
+    match ty { Q1_0 => { half(0, next); half(18, next) } Q2_K => { half(80, next); half(82, next) } Q3_K => half(108, next), _ => for i in 0..8 { b[i * 17] = 108 + (next() % 12) as u8; } }
     b
 }
 /// Twice the value of an FP4 code, and what a scale byte of MXFP4 means.
@@ -103,6 +106,20 @@ unsafe fn unit<const TY: u32>(b: *const u8) -> u16 {
 #[target_feature(enable = "avx2,fma,f16c")]
 unsafe fn floats<const TY: u32>(b: *const u8, out: *mut f32) {
     let half = |at: usize| _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((b.add(at) as *const u16).read_unaligned() as i32)));
+    if TY == Q1_0 {
+        // Two independent 128-weight blocks. Shift each bit of a byte into its lane's sign bit.
+        let shift = _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24);
+        for h in 0..2 {
+            let d = half(h * 18);
+            for j in 0..16 {
+                let bits = _mm256_set1_epi32(*b.add(h * 18 + 2 + j) as i32);
+                let mask = _mm256_castsi256_ps(_mm256_sllv_epi32(bits, shift));
+                let w = _mm256_blendv_ps(_mm256_set1_ps(-d), _mm256_set1_ps(d), mask);
+                _mm256_storeu_ps(out.add(h * 128 + j * 8), w);
+            }
+        }
+        return;
+    }
     let (d, dm) = match TY { Q2_K => (half(80), half(82)), Q3_K => (half(108), 0.0), IQ3_S => (half(0), 0.0), _ => (0.0, 0.0) };
     for c in 0..8 {
         // the weights as whole numbers, and what the first and the second 16 are multiplied by
@@ -830,7 +847,7 @@ mod w256 {
 }
 
 macro_rules! by_type { ($ty:expr, $m:ident :: $f:ident ( $($a:expr),* )) => { match $ty { IQ1_M => $m::$f::<IQ1_M>($($a),*), IQ2_XXS => $m::$f::<IQ2_XXS>($($a),*), IQ2_XS => $m::$f::<IQ2_XS>($($a),*), IQ1_S => $m::$f::<IQ1_S>($($a),*), IQ2_S => $m::$f::<IQ2_S>($($a),*), IQ3_XXS => $m::$f::<IQ3_XXS>($($a),*), _ => unreachable!("type {} is not read here", $ty) } } }
-macro_rules! by_any { ($ty:expr, $m:ident :: $f:ident ( $($a:expr),* )) => { match $ty { IQ3_S => $m::$f::<IQ3_S>($($a),*), Q2_K => $m::$f::<Q2_K>($($a),*), Q3_K => $m::$f::<Q3_K>($($a),*), MXFP4 => $m::$f::<MXFP4>($($a),*), _ => by_type!($ty, $m::$f($($a),*)) } } }
+macro_rules! by_any { ($ty:expr, $m:ident :: $f:ident ( $($a:expr),* )) => { match $ty { Q1_0 => $m::$f::<Q1_0>($($a),*), IQ3_S => $m::$f::<IQ3_S>($($a),*), Q2_K => $m::$f::<Q2_K>($($a),*), Q3_K => $m::$f::<Q3_K>($($a),*), MXFP4 => $m::$f::<MXFP4>($($a),*), _ => by_type!($ty, $m::$f($($a),*)) } } }
 /// Tokens up to which `rows` is the faster way.
 pub const FEW: usize = 6;
 /// Whether the processor has what `dense` needs: Zen 4 and later, Ice Lake and later.
@@ -841,7 +858,7 @@ pub unsafe fn rows(ty: u32, m: &[(*const u8, &[*mut f32])], k: usize, r0: usize,
     assert!(k / 256 <= LONGEST && x.len() <= FEW);
     if !wide() { for (m, y) in m { if let ([x], [y]) = (x, y) { by_any!(ty, w256::rows(*m, k / 256, r0, r1, *x, *y)) } else { gemm(ty, *m, k, r0, r1, x, y) } } return; }
     if simple(ty) {
-        for (m, y) in m { match ty { IQ3_S => w512::whole::<IQ3_S>(*m, k / 256, r0, r1, x, y), Q2_K => w512::whole::<Q2_K>(*m, k / 256, r0, r1, x, y), Q3_K => w512::whole::<Q3_K>(*m, k / 256, r0, r1, x, y), _ => w512::whole::<MXFP4>(*m, k / 256, r0, r1, x, y) } }
+        for (m, y) in m { match ty { IQ3_S => w512::whole::<IQ3_S>(*m, k / 256, r0, r1, x, y), Q1_0 => w512::whole::<Q1_0>(*m, k / 256, r0, r1, x, y), Q2_K => w512::whole::<Q2_K>(*m, k / 256, r0, r1, x, y), Q3_K => w512::whole::<Q3_K>(*m, k / 256, r0, r1, x, y), _ => w512::whole::<MXFP4>(*m, k / 256, r0, r1, x, y) } }
         return;
     }
     thread_local! { static X: std::cell::RefCell<Vec<__m512>> = const { std::cell::RefCell::new(vec![]) }; }
@@ -875,7 +892,7 @@ pub mod tests {
     use crate::cpu::tests::same;
     /// The weights as the format's description has them, and the size of what they are made of: more than their own where an offset is taken off.
     pub fn plain(ty: u32, b: &[u8]) -> Vec<f64> {
-        match ty { Q2_K | Q3_K => kq::tests::plain(ty, b).into_iter().map(|v| v as f64).collect(), MXFP4 => values(ty, b).into_iter().map(|v| v as f64).collect(), _ => iq::tests::plain(ty, b) }
+        match ty { Q2_K | Q3_K => kq::tests::plain(ty, b).into_iter().map(|v| v as f64).collect(), Q1_0 | MXFP4 => values(ty, b).into_iter().map(|v| v as f64).collect(), _ => iq::tests::plain(ty, b) }
     }
     pub fn dice(mut seed: u32) -> impl FnMut() -> u32 { move || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 } }
     /// A made-up matrix with rows of `kb` blocks, and room behind it, as every matrix but the last has.
@@ -883,6 +900,25 @@ pub mod tests {
         let mut m: Vec<u8> = (0..rows * kb).flat_map(|_| super::made_up(ty, next)).collect();
         m.resize(m.len() + 4096, 0);
         m
+    }
+    #[test] fn q1_signs_and_scales() {
+        // An even address that need not be a multiple of four. No bytes after the last block.
+        let mut buf = [0u8; 38];
+        let b = &mut buf[2..];
+        assert_eq!(block(Q1_0), b.len());
+        for i in 0..256 {
+            b.fill(0);
+            b[..2].copy_from_slice(&0x3800u16.to_le_bytes()); // +0.5
+            b[18..20].copy_from_slice(&0xc000u16.to_le_bytes()); // -2
+            b[2 + 18 * (i / 128) + i / 8 % 16] = 1 << (i % 8);
+            let mut got = [0.0; 256];
+            unsafe { floats::<Q1_0>(b.as_ptr(), got.as_mut_ptr()) };
+            let mut want = [-0.5; 256];
+            want[128..].fill(2.0);
+            want[i] = -want[i];
+            assert_eq!(got, want);
+            assert_eq!(values(Q1_0, b), want);
+        }
     }
     #[test] fn rows_as_the_file_describes_them() {
         let mut next = dice(3);

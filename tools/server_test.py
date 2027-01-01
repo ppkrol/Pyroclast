@@ -1,7 +1,9 @@
-"""Tests a running Pyroclast server from outside, the way opencode uses it. Prints one line per check."""
-import base64, difflib, http.client, json, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
+"""Tests a running Pyroclast server from outside, the way opencode uses it. Prints one line per check. For a server with --api-key put the key into PYROCLAST_API_KEY."""
+import base64, difflib, http.client, json, os, re, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 
 B = "http://127.0.0.1:8083"
+KEY = {"Authorization": "Bearer " + os.environ["PYROCLAST_API_KEY"]} if os.environ.get("PYROCLAST_API_KEY") else {}
+web = urllib.request.build_opener(); web.addheaders += KEY.items(); urllib.request.install_opener(web)
 bad = 0
 usual = {}  # what a request says that has no word about thinking: MiniCPM-o only thinks if asked to, and most checks here want to see thoughts
 def full(body): return body if "reasoning_effort" in body else {**usual, **body}
@@ -111,7 +113,7 @@ def slots_test():
         ts = [threading.Thread(target=lambda i=i: res.__setitem__(i, crowd([count(i + 1, 60)])[0])) for i in range(n) if i != gone]
         k = http.client.HTTPConnection("127.0.0.1", 8083)
         for i in range(n):
-            if i == gone: k.request("POST", "/v1/chat/completions", json.dumps({"messages": [u("Write a very long novel.")], "stream": True}), {"Content-Type": "application/json"})
+            if i == gone: k.request("POST", "/v1/chat/completions", json.dumps({"messages": [u("Write a very long novel.")], "stream": True}), {"Content-Type": "application/json", **KEY})
             else: ts[i - (i > gone)].start()
             time.sleep(0.12)
         time.sleep(0.3); k.sock.shutdown(socket.SHUT_RDWR); k.close(); [t.join() for t in ts]
@@ -156,8 +158,8 @@ def speech_test():
     check("thinks first, and says only the answer", s["think"].strip() and alike(t, s["said"]) > 0.6 and len(s["sound"]) / 48000 < 2 + len(flat(s["said"])) * 1.2, f"thought {len(s['think'])} letters, {len(s['sound']) / 48000:.1f} s: {s['said'][:50]} | heard: {t[:50]}")
     s = stream({"messages": [u("What is the weather in Oslo? Use the tool.")], "tools": T, **aloud, "audio": {}})
     check("a tool call is not read aloud", [x["function"]["name"] for x in s["calls"]] == ["get_weather"] and len(s["sound"]) / 48000 < 2 + len(flat(s["said"])) * 1.2, f"{len(s['sound']) / 48000:.1f} s of speech, said: {s['said'][:60]!r}")
-    k = http.client.HTTPConnection("127.0.0.1", 8083); k.request("POST", "/v1/chat/completions", json.dumps({"messages": [u("Tell a very long story.")], **aloud, "audio": {}, "stream": True}), {"Content-Type": "application/json"}); x = k.getresponse(); got = 0
-    while got < 60000: got += len(x.read1(65536))
+    k = http.client.HTTPConnection("127.0.0.1", 8083); k.request("POST", "/v1/chat/completions", json.dumps({"messages": [u("Tell a very long story.")], **aloud, "audio": {}, "stream": True}), {"Content-Type": "application/json", **KEY}); x = k.getresponse(); got = 0
+    while got < 60000 and (b := x.read1(65536)): got += len(b) # nothing: the answer is over
     k.close(); x.close(); t0 = time.time()
     while get("/stats")["active"] and time.time() - t0 < 60: time.sleep(0.05)
     t0 = time.time() - t0; c, r = post({"messages": [tale], **aloud}); v = r["choices"][0]["message"]["audio"]; t = heard(base64.b64decode(v["data"]))
@@ -288,6 +290,10 @@ def ask(path, headers):
     k.endheaders(); r = k.getresponse(); r.read(); return r.status
 codes = [ask("/health", x) for x in ({"Host": "localhost:8083"}, {"Host": "192.168.1.5:8080"}, {"Host": "evil.example:8083"}, {"Host": "127.0.0.1:8083", "Origin": "https://evil.example"}, {"Host": "192.168.1.5:8080", "Origin": "http://192.168.1.5:8080"})]
 check("web pages refused, proxies served", codes == [200, 200, 403, 403, 403], codes)
+if KEY:
+    me = {"Host": "127.0.0.1:8083"}; right = KEY["Authorization"]
+    codes = [ask("/v1/models", {**me, **({"Authorization": x} if x else {})}) for x in (None, right + "x", right[:-1], right[7:], right)] + [ask("/stats", me), ask("/health", me)]
+    check("only with the key, but /health without it", codes == [401] * 4 + [200, 401, 200], codes)
 
 # answers
 c, r = post({"messages": [u("What is 17 * 23? Answer with the number only.")], "temperature": 0, "reasoning_effort": "none"})
@@ -484,7 +490,7 @@ elif arch == "minicpm" and not h.get("speech"): check("without a voice a spoken 
 
 # a client that leaves: while writing, and while a long prompt is read
 def leave(body, wait):
-    k = http.client.HTTPConnection("127.0.0.1", 8083); k.request("POST", "/v1/chat/completions", json.dumps({**body, "stream": True}), {"Content-Type": "application/json"}); time.sleep(wait)
+    k = http.client.HTTPConnection("127.0.0.1", 8083); k.request("POST", "/v1/chat/completions", json.dumps({**body, "stream": True}), {"Content-Type": "application/json", **KEY}); time.sleep(wait)
     k.sock.shutdown(socket.SHUT_RDWR) if k.sock else None; k.close()
     t = time.time()
     while get("/stats")["active"] and time.time() - t < 60: time.sleep(0.1)
@@ -503,15 +509,24 @@ check("context grows while writing", s["text"].split() == [str(i) for i in range
 
 # two conversations in turns: each must continue from its own state with exactly the text it would have had alone
 doc = lambda k: f"Notes of group {k}.\n" + "".join(f"Item {i}: code {k}{i * 7919 % 10007}, owner {['Ana', 'Bo', 'Cy', 'Di'][i * k % 4]}.\n" for i in range(700))
-ask = lambda k, q: {"messages": [u(doc(k) + q)], "temperature": 0, "max_tokens": 300}
+# DeepSeek can need over 300 tokens for its reasoning and the eleven codes and owners.
+ask = lambda k, q: {"messages": [u(doc(k) + q)], "temperature": 0, "max_tokens": 512 if arch == "deepseek" else 300}
 def turn(k, before): return {**ask(k, "Who owns item 5?"), "messages": [u(doc(k) + "Who owns item 5?"), {"role": "assistant", "content": before["text"], "reasoning_content": before["think"]}, u("And what is the code of item 650? Then list the codes and owners of items 640 to 649.")]}
 a1 = stream(ask(1, "Who owns item 5?")); alone = stream(turn(1, a1)) # this one never left the engine
 b1 = stream(ask(2, "Who owns item 5?")); a2 = stream(turn(1, a1)); b2 = stream(turn(2, b1))
 ca, cb = (x["usage"]["prompt_tokens_details"]["cached_tokens"] for x in (a2, b2))
 check("switching between two long chats keeps both", min(ca, cb) > 0.98 * a2['usage']['prompt_tokens'], f"reused {ca} and {cb} of {a2['usage']['prompt_tokens']} tokens, ready in {a2['timings']['prompt_ms']:.0f} ms")
-# DeepSeek often finds two words equally likely; which one wins then depends on where its experts lie, so only the facts have to agree
-facts = lambda a: all(f"1{i * 7919 % 10007}" in a["text"].replace(",", "") for i in range(640, 651))
-check("same text after a switch as without one", (a2["text"], a2["think"]) == (alone["text"], alone["think"]) or arch == "deepseek" and facts(a2) and facts(alone), f"{a2['usage']['completion_tokens']} tokens: " + a2["text"][:90].replace("\n", " "))
+if arch == "deepseek":
+    # Where the experts lie can break a tie between words. Check the facts even for identical
+    # replies, since both can be cut off at the same place. Code 19 must be a whole number.
+    expected = {f"1{i * 7919 % 10007}" for i in range(640, 651)}
+    def missing(a):
+        return expected - {n.replace(",", "") for n in re.findall(r"\d+(?:,\d{3}(?!\d))*", a["text"])}
+    replies = (alone, a2)
+    check("all codes before and after a switch", all(a["finish"] == "stop" and not missing(a) for a in replies),
+          str([(a["finish"], sorted(missing(a))) for a in replies]))
+else:
+    check("same text after a switch as without one", (a2["text"], a2["think"]) == (alone["text"], alone["think"]), f"{a2['usage']['completion_tokens']} tokens: " + a2["text"][:90].replace("\n", " "))
 want = f"1{650 * 7919 % 10007}"
 check("the restored chat knows its own document", want in a2["text"] + a2["think"], f"code {want}")
 

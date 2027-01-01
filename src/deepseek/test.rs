@@ -3,7 +3,7 @@ use super::args::*;
 use super::experts::{self, Kind, M};
 use super::plain::{self, *};
 use super::raw;
-use crate::gguf::{self, bf16_to_f32, f16_to_f32, f32_to_f16, BF16, F16, F8, IQ1_M, IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, MXFP4, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_0};
+use crate::gguf::{self, bf16_to_f32, f16_to_f32, f32_to_f16, BF16, F16, F8, IQ1_M, IQ1_S, IQ2_S, IQ2_XS, IQ2_XXS, IQ3_S, IQ3_XXS, MXFP4, Q1_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_0};
 use crate::hip::{self, Module, Ptr, Stream};
 use crate::qwen4::{any, kq};
 pub use rayon_free::each;
@@ -25,10 +25,11 @@ mod rayon_free {
 
 struct Lab { s: Stream, m: Module, wider: Module, more: bool, seed: u64, fail: bool }
 /// The formats that are tried, and whether with the kernels for more than the usual three.
-const KINDS: [(bool, Kind); 14] = {
-    const K: [Kind; 11] = [Kind { up: IQ1_M, down: IQ2_XXS }, Kind { up: IQ2_XXS, down: IQ2_XS }, Kind { up: IQ2_XS, down: IQ1_M }, Kind { up: IQ1_S, down: IQ2_S }, Kind { up: IQ2_S, down: IQ3_XXS }, Kind { up: IQ3_XXS, down: IQ1_S },
-        Kind { up: IQ3_S, down: Q3_K }, Kind { up: Q3_K, down: MXFP4 }, Kind { up: MXFP4, down: IQ3_S }, Kind { up: Q2_K, down: Q2_K }, Kind { up: MXFP4, down: MXFP4 }];
-    [(false, K[0]), (false, K[1]), (false, K[2]), (true, K[3]), (true, K[4]), (true, K[5]), (true, K[0]), (true, K[1]), (true, K[2]), (true, K[6]), (true, K[7]), (true, K[8]), (true, K[9]), (true, K[10])]
+const KINDS: [(bool, Kind); 17] = {
+    const K: [Kind; 14] = [Kind { up: IQ1_M, down: IQ2_XXS }, Kind { up: IQ2_XXS, down: IQ2_XS }, Kind { up: IQ2_XS, down: IQ1_M }, Kind { up: IQ1_S, down: IQ2_S }, Kind { up: IQ2_S, down: IQ3_XXS }, Kind { up: IQ3_XXS, down: IQ1_S },
+        Kind { up: IQ3_S, down: Q3_K }, Kind { up: Q3_K, down: MXFP4 }, Kind { up: MXFP4, down: IQ3_S }, Kind { up: Q2_K, down: Q2_K }, Kind { up: MXFP4, down: MXFP4 },
+        Kind { up: Q1_0, down: Q1_0 }, Kind { up: Q1_0, down: IQ1_S }, Kind { up: Q1_0, down: IQ2_XXS }];
+    [(false, K[0]), (false, K[1]), (false, K[2]), (true, K[3]), (true, K[4]), (true, K[5]), (true, K[0]), (true, K[1]), (true, K[2]), (true, K[6]), (true, K[7]), (true, K[8]), (true, K[9]), (true, K[10]), (true, K[11]), (true, K[12]), (true, K[13])]
 };
 impl Lab {
     fn next(&mut self) -> u32 { let s = &mut self.seed; *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; (*s >> 16) as u32 }
@@ -165,24 +166,18 @@ fn any_format(l: &mut Lab) {
             let (pw, px, y) = (l.up(&w), l.up(&x), l.room(T * n * 4));
             let want: Vec<f64> = (0..T).flat_map(|t| { let x = &xw[t * width..(t + 1) * width]; if width > k { (0..8).flat_map(|g| times(&v[g * 1024 * k..(g + 1) * 1024 * k], &x[g * k..(g + 1) * k])).collect() } else { times(&v, x) } }).collect();
             for rows in [0, 1] {
-                let (a, b, a1) = (T.div_ceil(256), n.div_ceil(128), T.div_ceil(128));
+                let (a, b) = (T.div_ceil(if name == "p_mul_k" { 256 } else { 128 }), n.div_ceil(128));
                 let args = PMulArgs { w: mark(pw, ty), x: px, y, t: T as i32, k: k as i32, n: n as i32, stride: n as i32, rows, pad: 0 };
                 l.run(name, if rows == 1 { (b, a) } else { (a, b) }, 256, &args);
                 let read = |l: &Lab, y: Ptr| if width > k { from_half(&l.get::<u16>(y, T * n)) } else { l.get::<f32>(y, T * n) };
                 let got = read(l, y);
                 check(name, off(&got, &want), 6e-4);
-                if let Some(tall) = match name { "p_mul_k" => Some("p_mul_k_tall"), "p_outa" => Some("p_outa_tall"), _ => None } {
-                    let (b, y2) = (n.div_ceil(256), l.room(T * n * 4));
-                    l.run(tall, if rows == 1 { (b, a1) } else { (a1, b) }, 256, &PMulArgs { y: y2, ..args });
-                    if got.iter().zip(&read(l, y2)).any(|(a, b)| a.to_bits() != b.to_bits()) { check(tall, 9.0, 1.0); }
-                    hip::free(y2);
-                }
             }
             for p in [pw, px, y] { hip::free(p); }
         }
         let (x, xw) = halves(&l.nums(T * H, 1.0));
         let (px, mid) = (l.up(&x), l.room(T * M * 2));
-        l.run("p_shared1", (M / 64, T.div_ceil(256)), 256, &PSharedArgs { w: mark(pw, ty), x: px, y: mid, t: T as i32, pad: 0 });
+        l.run("p_shared1", (M / 64, T.div_ceil(super::model::Model::shared_tokens(l.more))), 256, &PSharedArgs { w: mark(pw, ty), x: px, y: mid, t: T as i32, pad: 0 });
         let want: Vec<f64> = (0..T).flat_map(|t| { let x = &xw[t * H..(t + 1) * H]; act(&times(&ww[..M * H], x), &times(&ww[M * H..], x)) }).collect();
         check("p_shared1", off(&from_half(&l.get::<u16>(mid, T * M)), &want), 6e-4);
         for p in [pw, px, mid] { hip::free(p); }
@@ -344,6 +339,25 @@ fn kept(mem: &[u8], src: usize, j: usize) -> (Vec<f64>, Vec<f64>) {
     let find = (0..ID).map(|d| half(p[n * 288 + i * 64 + d / 64 * 32 + d % 32], d % 64 >= 32) * 2f64.powi(p[n * 352 + i * 4 + d / 32] as i32 - 127)).collect();
     (key, find)
 }
+// Compare the values after rounding to f16. HIP can produce different signs for a rounded
+// zero in p_attn and d_attn. Report those separately, and still reject any unequal value or NaN.
+fn prompt_differences(half: &[u16], decode: &[f64]) -> (usize, usize) {
+    let (mut different, mut signs) = (half.len().abs_diff(decode.len()), 0);
+    for (&h, &g) in half.iter().zip(decode) {
+        let expected = f32_to_f16(g as f32);
+        if f16_to_f32(h) != f16_to_f32(expected) { different += 1; }
+        else if h != expected { signs += 1; }
+    }
+    (different, signs)
+}
+
+#[test]
+fn prompt_differences_report_zero_signs() {
+    assert_eq!(prompt_differences(&[0x8000, 0, 0x3c00], &[0.0, -0.0, 1.0]), (0, 2));
+    assert_eq!(prompt_differences(&[1, 0x3c01, 0x7e00], &[0.0, 1.0, f64::NAN]), (3, 0));
+    assert_eq!(prompt_differences(&[], &[0.0]), (1, 0));
+}
+
 fn attention(l: &mut Lab) {
     println!("Keys, the search among them, attention");
     const STRIDE: usize = 2848;
@@ -468,8 +482,8 @@ fn attention(l: &mut Lab) {
         // for prompts: the same with f16 results
         let half = l.room(T * HEADS * HD * 2);
         l.run("p_attn", (16, T), 160, &AttnArgs { q: dq, win, end, list: if search { lists } else { 0 }, blocks: if later { blocks } else { 0 }, sink: ds, turns: pt, o: half, src: if src > 3 { -1 } else { src as i32 }, pos: pos as i32, n0: pos as i32 + 1, div: div as i32, stride: (HEADS * HD) as i32, ring: 255 });
-        let same = l.get::<u16>(half, T * HEADS * HD).iter().zip(&got).all(|(h, g)| *h == f32_to_f16(*g as f32));
-        l.told(&format!("{what}: attention for prompts"), same, String::new());
+        let (different, signs) = prompt_differences(&l.get::<u16>(half, T * HEADS * HD), &got);
+        l.told(&format!("{what}: attention for prompts"), different == 0, format!("{different} unequal, {signs} zero signs differ"));
         if !hip::gpu().rdna2() {
             l.run("p_attn_mm", (4, T), 320, &AttnArgs { q: dq, win, end, list: if search { lists } else { 0 }, blocks: if later { blocks } else { 0 }, sink: ds, turns: pt, o: half, src: if src > 3 { -1 } else { src as i32 }, pos: pos as i32, n0: pos as i32 + 1, div: div as i32, stride: (HEADS * HD) as i32, ring: 255 });
             let got: Vec<f64> = l.get::<u16>(half, T * HEADS * HD).iter().map(|h| f16_to_f32(*h) as f64).collect();
@@ -557,7 +571,7 @@ fn mixture(l: &mut Lab) {
     const T: usize = 2;
     for (more, kind) in KINDS {
         l.more = more;
-        let name = format!("kind {}{}", kind.number(more), if more { " of 100" } else { "" });
+        let name = format!("kind {} ({}/{})", kind.number(more), kind.up, kind.down);
         let slot = experts::LARGEST.next_multiple_of(4096) + 32;     // not every expert begins at a multiple of 64
         let (logits, bias) = (l.nums(T * EXPERTS, 2.0), l.nums(EXPERTS, 0.3));
         let (x, shared) = (l.nums(T * H, 1.0), l.nums(T * M, 1.0));
@@ -668,26 +682,19 @@ fn prompts(l: &mut Lab) {
         let want: Vec<f64> = (0..T).flat_map(|t| { let x = &xw[t * width..(t + 1) * width]; if width > k { (0..8).flat_map(|g| times(&v[g * 1024 * k..(g + 1) * 1024 * k], &x[g * k..(g + 1) * k])).collect() } else { times(&v, x) } }).collect();
         let mut worst = 0f64;
         for rows in [0, 1] {
-            let (a, b, a1) = (T.div_ceil(256), n.div_ceil(128), T.div_ceil(128));
+            let (a, b) = (T.div_ceil(if name == "p_mul_k" { 256 } else { 128 }), n.div_ceil(128));
             l.run(name, if rows == 1 { (b, a) } else { (a, b) }, 256, &PMulArgs { w: pw, x: px, y, t: T as i32, k: k as i32, n: n as i32, stride: n as i32, rows, pad: 0 });
             let got = if width > k { from_half(&l.get::<u16>(y, T * n)) } else { l.get::<f32>(y, T * n) };
             let e = off(&got, &want);
             worst = if e < worst { worst } else { e };
             // in groups of 256 rows: the same bits
-            if let Some(tall) = match name { "p_mul_k" => Some("p_mul_k_tall"), "p_outa" => Some("p_outa_tall"), _ => None } {
-                let (b, y2) = (n.div_ceil(256), l.room(T * n * 4));
-                l.run(tall, if rows == 1 { (b, a1) } else { (a1, b) }, 256, &PMulArgs { w: pw, x: px, y: y2, t: T as i32, k: k as i32, n: n as i32, stride: n as i32, rows, pad: 0 });
-                let other = if width > k { from_half(&l.get::<u16>(y2, T * n)) } else { l.get::<f32>(y2, T * n) };
-                if got.iter().zip(&other).any(|(a, b)| a.to_bits() != b.to_bits()) { worst = 9.0; }
-                hip::free(y2);
-            }
         }
         l.told(&format!("{name}, {k} columns"), worst < 4e-4, format!("off by {worst:.1e}"));
         for p in [pw, px, y] { hip::free(p); }
     }
     for (more, kind) in KINDS {
         l.more = more;
-        let name = format!("kind {}{}", kind.number(more), if more { " of 100" } else { "" });
+        let name = format!("kind {} ({}/{})", kind.number(more), kind.up, kind.down);
         const N: usize = 3; // experts: one with a full group and two more tokens, one with 5 tokens, one with 1
         let slot = experts::LARGEST.next_multiple_of(4096) + 32;
         let mut arena = vec![0u8; N * slot];
@@ -718,7 +725,7 @@ fn prompts(l: &mut Lab) {
         // the shared expert, then the sum
         let ((w1, v1), (w2, v2)) = (five(l, 2 * M, H), five(l, H, M));
         let (p1, p2, mid, u) = (l.up(&w1), l.up(&w2), l.room(T * M * 2), l.room(T * H * 4));
-        l.run("p_shared1", (M / 64, T.div_ceil(256)), 256, &PSharedArgs { w: p1, x: px, y: mid, t: T as i32, pad: 0 });
+        l.run("p_shared1", (M / 64, T.div_ceil(super::model::Model::shared_tokens(l.more))), 256, &PSharedArgs { w: p1, x: px, y: mid, t: T as i32, pad: 0 });
         l.run("p_mul_k", (T.div_ceil(256), H / 128), 256, &PMulArgs { w: p2, x: mid, y: u, t: T as i32, k: M as i32, n: H as i32, stride: H as i32, rows: 0, pad: 0 });
         let (wts, cpu) = (l.nums(T * KX, 0.5), l.nums(T * H, 1.0));
         let mut on = vec![0u8; T * KX];

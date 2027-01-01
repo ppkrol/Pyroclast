@@ -6,25 +6,49 @@
 
 ## Page in the browser
 
-<img src="img/page.png" width="820" alt="The Status page of Pyroclast with 4-bit Qwen4 at work: reading 5,737 and writing about 420 tokens per second in total, four agents with their speeds, graphs of the last minute, what limits the speed, the load of the PC and what fills the graphics memory">
+<img src="img/page.png" width="820" alt="The Status page of Pyroclast with 4-bit Qwen4 at work: reading 6,521 and writing 417 tokens per second in total, four agents with their speeds, graphs of the last minute, the load of the PC, and a picture of the PC that shows which part limits the speed, what fills the graphics memory, and where the model is">
 
 On this page you get models, start and stop them, change their settings, chat, and see what Pyroclast is doing. It is part of `pyroclast.exe`: nothing else has to be installed.
 
 **To open it,** double-click `open-pyroclast.bat` or `pyroclast.exe`, or run `pyroclast ui`. Its address is `http://127.0.0.1:8090`. It also opens by itself when `pyroclast.ps1` (Windows),
 `pyroclast.sh` (Linux) or opencode, if you set it up to call one of them, starts a model, unless you have it open already. `PYROCLAST_PAGE=0` switches that off.
 
+**From other devices,** or with one program for page and API: [`pyroclast serve --ui`](#page-and-api-on-one-address).
+
 | | |
 | --- | --- |
-| **Status** | reading and writing speed, how far a long prompt is, graphs of the last minute, every agent, what limits the speed right now, how busy the PC is and what fills the graphics memory. If a model does not start, it says why |
+| **Status** | reading and writing speed, how far a long prompt is, graphs of the last minute, every agent, how busy the PC is, what fills the graphics memory, [where the weights are, and what limits the speed](#what-limits-the-speed). If a model does not start, it says why |
 | **Chat** | a chat with a model, which can [look things up on the internet](#looking-things-up-on-the-internet) if you let it, and [live conversations](#talk-with-minicpm-o) with MiniCPM-o. If none runs, the first message starts the one that is chosen below it |
 | **Models** | the GGUF files in the folder `models` and in one more that you can name. Each says whether Pyroclast can run it, and if not, why. They can be [deleted](#delete-a-model) here too |
 | **Get models** | a search on Hugging Face for the models and their finetunes, and a list of those that were tested. It says whether a file can run and fits your PC |
-| **Settings** | how a model starts: longest chat, graphics memory left for other programs, agents at once and 16 more (fewer for Muse Glimmer), each one explained. [More](#settings) |
+| **Settings** | how a model starts: longest chat, graphics memory left for other programs, agents at once and many more, each one explained. [More](#settings) |
 | **Setup** | three steps for a first start (your PC, a model, start it), and a check of the graphics card, driver, HIP library, processor, RAM and room for models. It opens by itself as long as there is no model. [opencode](#opencode) is connected here too, and other programs find their address here |
+
+### What limits the speed
+
+This section of the Status page names the part of your PC that holds up the writing, and what would help. It adds up everything a model has done on this PC, over all its runs, and moves on after every answer.
+
+- **The picture** shows the parts of the PC in the order in which the model's data passes them. The rings say how much of the time of writing each part takes, in the last answer and on average. The one with the most glows, it is the limit. A light runs around the parts that work right now, faster the busier they are, and dots between them show which way data flows:
+  - **Graphics card:** only the card works.
+  - **Processor and RAM:** the processor reads and calculates the experts that are not on the card. The card works on its own meanwhile.
+  - **SSD:** waiting for experts that are neither on the card nor in RAM. "Not needed" when the whole model fits into those two.
+  - **Choosing words:** from the last layer with experts of one pass to the first of the next.
+
+  The parts are measured, on one clock, by what Pyroclast waits for. Models without experts (Muse Glimmer, Gemma 4 31B) have no such parts: there it is always the card.
+- **All numbers** opens a table with the averages while writing and while reading, and what is possible: 100% for the card and its memory, the highest clock that was seen, and the GB/s that Pyroclast has measured at its start for the ways from RAM to the
+  processor and to the card. How busy the card's memory is comes from AMD's driver; not every card says it.
+
+The sums lie in `logs/history.json`. Delete that file, or the model's entry in it, to begin anew, for example after a new graphics card.
+What is wrong right now, such as a card that is too hot or graphics memory that is full, appears above it.
+
+**Where the model is** shows how much of the weights lies in graphics memory, in RAM and on the SSD. Every weight counts once, where it is used: an expert on the card that also has a copy in RAM counts for the card.
+
+Programs get the same from `/stats`: `storage` (bytes in graphics memory, RAM and on the SSD), `token_time` (of the last answer, in ms for one token: all of it, then the four parts) and `work` (of all answers since the start: tokens, ms, the four
+parts in ms, passes, experts looked up, those not on the card, and bytes: read from RAM by the processor, sent to the card while writing and while reading, come from there while writing and while reading; and guesses), `paths` (the GB/s measured at the start, from RAM to the processor and to the card).
 
 ### Chat
 
-<img src="img/page-chat.png" width="820" alt="The Chat page: earlier chats at the side, what the model looked up on the internet, its answer with the sources, and its speed below">
+<img src="img/page-chat.png" width="820" alt="The Chat page: earlier chats at the side, an answer with its sources on the internet, and its speed below">
 
 Earlier chats are at the side. They are kept in the folder `chats` beside `pyroclast.ps1`, on this PC only, until you delete them. You can attach text files (code, notes, CSV, up to 4 MiB)
 and, if the model can see them, pictures. Word, Excel and PDF files cannot be read.
@@ -86,13 +110,49 @@ The search looks on Hugging Face for the models that Pyroclast runs and for thei
 The settings are kept in `settings.json` beside `pyroclast.ps1` and `pyroclast.sh`, for each model. They are the [start options](#start-options) below and count for every start from the page, from these scripts and from opencode, but not for
 `pyroclast serve`. Saving them for the running model restarts it, which takes 10 to 30 seconds. If it does not start with the new ones, the ones before come back. Options that open Pyroclast to a network are not among them: that is the switch **LAN access** under **For other programs** on the Setup page, or the command line.
 
+**Names of your proxy** are typed, not chosen: the names under which a proxy on this PC, such as llama-swap, passes requests on, with commas between them. In `settings.json` that is `"hosts": "ai.example.com,my-box"`, without spaces. An address copied from the browser is cut down to its name.
+
+### Page and API on one address
+
+`pyroclast serve --ui` serves the page on the server's own address and port, so `--bind`, `--lan` and `--port` count for both:
+
+```
+pyroclast serve --model qwen4-4bit --bind 192.168.1.5 --port 8080 --ui --api-key KEY
+```
+
+| Address | |
+| --- | --- |
+| `http://192.168.1.5:8080` | the page |
+| `http://192.168.1.5:8080/v1` | the [API](#api), with `/health`, `/stats` and the others beside it as always |
+
+- **With `--bind` or `--lan on`, everybody who reaches the address can do all that the page can:** start and stop models, delete them, download others, change settings and read the chats that are kept on this PC. So give it
+  [a key](#a-key-for-page-and-api), or do that only in a network where you trust everybody. Web pages from elsewhere are still refused. Without both only this PC gets in.
+- **The switch LAN access** on the Setup page opens and closes the page and the API together, until Pyroclast ends; to have it on from the start, add `--lan on`. Only the PC that Pyroclast runs on can switch it.
+- **The page stays** when you change the model, stop it, or when it ends with an error, and so does the address for your programs. Requests that come while a model loads wait for it. Without a model the API answers with code 503.
+  A model that has ended with an error is not started again by itself: the page says why and has a button for it.
+- **What you type counts for the model you name:** it starts with exactly these options. If you start it again on the page, the [settings](#settings) you have chosen there come on top, and count more where both say something.
+  Other models that you start on the page get their own settings, and of what you typed only `--api-key`, `--gpu`, `--simd`, `--hosts`, `--progress`, `--tailscale` and `--slot-save-path`.
+- **Without `--model`** it starts NemoChonk as `serve` always does; if that is not on the PC, nothing, and you choose a model on the page. `--models DIR` looks for models there too.
+- **The engine is a process of its own,** which listens on a port from 18083 on that only this PC reaches. It ends with the program you started. What it says appears in your terminal, and in the folder `logs`.
+
+### A key for page and API
+
+With `--api-key KEY` only those who know the key get in. Without it nobody is asked for one.
+
+- **The page** (`--ui`) shows a login that asks for the key. A browser stays logged in for 30 days, until you click **Log out**, or until Pyroclast is started anew.
+- **Programs** send it as their API key, that is as `Authorization: Bearer KEY`. Without it, or with a wrong one, they get error 401. Only `/health` answers everybody: it says whether Pyroclast runs, and with which model.
+- **opencode** gets the key too if you connect it on the page. It is then in opencode's settings file.
+- **Take a long one,** for example from `openssl rand -hex 24`. It may have letters, digits and signs, but no spaces. A wrong key is answered only after a second, so that nobody can try many.
+- **There is still no encryption.** Who can listen in on your network can read the key and your chats. Over the internet put a proxy with https in front, or use [Tailscale](#start-options).
+- **Other users of the same PC** can see what follows a command. `PYROCLAST_API_KEY=KEY pyroclast serve ...` keeps it out of there.
+- **`pyroclast ui`** asks for no key, because only this PC can open it. For a server that was started with one, give it the same: `pyroclast ui --api-key KEY`.
+
 ### Good to know
 
 - **Closing its window stops the model.** The window that `pyroclast ui` runs in belongs to the page, and the model that was started there ends with it. Closing only the browser stops nothing.
 - **A page that a script opened** has no window. It ends by itself when no model runs and nobody has had it open for ten minutes, and a model that the script started runs on without it.
   The page can stop and restart that one too, but not a model of another copy of Pyroclast.
-- **Only this PC can open it.** Without a desktop, for example over SSH, open it on your own PC through a tunnel: `ssh -L 8090:127.0.0.1:8090 NAME`.
-- **It has not been tried on Linux yet.** If something looks wrong there, please open an issue.
+- **Only this PC can open it.** Without a desktop, for example over SSH, open it on your own PC through a tunnel: `ssh -L 8090:127.0.0.1:8090 NAME`. Or let the server show it: [`serve --ui`](#page-and-api-on-one-address).
 
 | Option of `pyroclast ui` | |
 | --- | --- |
@@ -100,11 +160,12 @@ The settings are kept in `settings.json` beside `pyroclast.ps1` and `pyroclast.s
 | `--browser off` | does not open the browser |
 | `--models DIR` | looks for models there too |
 | `--engine-port A,B` | ports of the engine, 8083,8082 |
+| `--api-key KEY` | the key of the server, if it was started with [one](#a-key-for-page-and-api) |
 
 On Linux a script starts a model in the background and opens the page:
 
 ```sh
-./pyroclast.sh start qwen4-4bit     # the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4, muse-3bit, gemma-26b-qat, gemma-31b, minicpm
+./pyroclast.sh start qwen4-4bit     # the other names: nemochonk, qwen4, qwen4-3bit, qwen4-unbound, flash-next, deepseek, muse, muse-int4, muse-3bit, muse-ora, gemma-26b-qat, gemma-31b, minicpm
 ./pyroclast.sh start --model /models/x.gguf --port 8080 --kv int8   # any model name or file, and any option of the engine
 ./pyroclast.sh stop                 # also: status, restart (with the model and options of the last start)
 ```
@@ -215,13 +276,17 @@ For `pyroclast serve`, `chat` and the other commands. Most of them are also on t
 | `--table` | auto | Qwen4 only: where its word table for the layers is (4-bit file 10.7 GiB, 8-bit 20.3). `ram`, or `disk`: it stays on the SSD, and only the rows that are needed get read. The answers are the same. `auto` takes the SSD if RAM is so short that Pyroclast would not start or the longest chat would be under 65,536 tokens. [More](HARDWARE.md#qwen4-with-32-gb-of-ram) |
 | `--belt` | auto | how many batches of experts move between RAM and the graphics card at once. More than 1 also lets the card calculate some experts straight from RAM (Qwen4 only). `auto` is 4 where few experts fit on the card, otherwise 1. The answers are as good either way |
 | `--port` | 8083,8082 | ports to listen on |
-| `--bind` | 127.0.0.1 | address to listen on. `0.0.0.0` opens Pyroclast to your network: **every device there can use it, without password or encryption** |
+| `--bind` | 127.0.0.1 | address to listen on. `0.0.0.0` opens Pyroclast to your network: **every device there can use it, without encryption, and without password unless you set `--api-key`** |
 | `--temp`, `--top-p` | what suits the model | temperature and top-p for requests that name none. [More](#how-words-are-chosen) |
 | `--parts` | none | another folder in which parts of a split model may lie, for example on another drive; several as in `PATH`. The page looks in all its folders by itself |
-| `--lan` | off | `on`: other devices in this PC's network can use the model too, **without password or encryption**. The Setup page switches it while the model runs. While it is off, Pyroclast does not listen on the network at all |
+| `--lan` | off | `on`: other devices in this PC's network can use the model too, **without encryption, and without password unless you set `--api-key`**. The Setup page switches it while the model runs. While it is off, Pyroclast does not listen on the network at all |
+| `--lan-bind` | 0.0.0.0 | with `--lan on`: the address of this PC through which other devices reach it. `0.0.0.0`: all of them. The Setup page has a list |
+| `--lan-port` | first of `--port` | with `--lan on`: the port for other devices. For this PC those of `--port` stay |
 | `--progress` | 0 (off) | print a line in the terminal every so many seconds while a prompt is read and while an answer is written: the speed since the last line and the average. With `--slots`, the lines of an answer carry its slot, and reading is not shown |
+| `--ui` | off | `serve` only: also serves [the page](#page-and-api-on-one-address), on the same address and port |
+| `--api-key` | none | `serve` only: the API answers only programs that send this key, and the page of `--ui` [asks for it](#a-key-for-page-and-api) first. Without it nobody is asked. The variable `PYROCLAST_API_KEY` does the same |
 | `--tailscale` | off | `on`: learn this PC's name from Tailscale at the start, so that `tailscale serve --bg 8083`, which you run yourself, can pass requests on. Everyone your tailnet lets in can then use the model |
-| `--hosts` | none | names under which a proxy on this PC, such as llama-swap, is reached, separated by commas. Not needed for `localhost` and plain addresses, except if a web page served by the proxy is to use Pyroclast |
+| `--hosts` | none | names under which a proxy on this PC, such as llama-swap, is reached, separated by commas. Also on the [Settings page](#settings). Not needed for `localhost` and plain addresses, except if a web page served by the proxy is to use Pyroclast |
 | `--kv` | f16 | Not for DeepSeek. Keeps the context's keys and values in fewer bits than 16, so that more tokens fit on the card. Qwen4: `int8`, or `nvfp4` or `q4_0` with 4 bits, for 1.7 or 2.6 times as many tokens. NemoChonk, Muse Glimmer and Gemma 4: `int8`, `k6v4` (keys in 6 bits, values in 4) or `q4_0`, for 1.6, 2.1 or 2.4 times as many with NemoChonk and 1.9, 2.9 or 3.6 times with Muse. **Not exact:** answers can differ from those without it ([Qwen4](MODELS.md#qwen4-files-with-nvfp4-experts), [NemoChonk and Muse](MODELS.md#a-chat-in-fewer-bits)) |
 | `--model` | nemochonk | `nemochonk`, `qwen4` (8-bit), `qwen4-4bit`, `qwen4-3bit`, `qwen4-unbound`, `flash-next`, `deepseek`, `muse`, `muse-int4`, `muse-3bit`, `muse-ora`, `gemma-26b-qat`, `gemma-26b`, `gemma-26b-8bit`, `gemma-31b`, or a model folder or file |
 | `--kv-spill` | 0 (off) | GiB of page-locked RAM for streaming old KV blocks out of VRAM. Not for Qwen3.8-Flash-Next and DeepSeek. Rounded down to whole blocks of the selected `--kv` format: 32 MiB for NemoChonk, 52, 27.6, 17.9 or 14.6 MiB for Muse Glimmer `f16`, `int8`, `k6v4` or `q4_0`, and 90, 51.25 or 32.5 MiB for Qwen4 `f16`, `int8` or 4-bit. Prompt reading stages spilled rows ahead in VRAM; Muse also stages them during writing, while NemoChonk and Qwen4 writing reads them directly over PCIe. Muse writing at 262K tokens is slower than without spill with an 8-block window (INT4: 197.5 tok/s off, 128.2 on; the automatic window reaches 199.9; [measurements](bench-results/2026-12-23-muse-kv-spill/README.md)) |
@@ -250,6 +315,10 @@ Below 1 there is little to gain, and Windows may move parts of the model to RAM,
 RAM. Just start the model again: since 0.6.25 Pyroclast notes such a start, also if the whole PC went down, and locks a quarter less from the next one on, until it works. The note is `page-lock.txt` beside the
 program; delete it to try everything again. To choose yourself, set the environment variable `PYROCLAST_LOCK` to the most GiB to lock, or to 0: `$env:PYROCLAST_LOCK = "0"`.
 On [a PC with graphics inside the processor](https://github.com/AlienTekOrigin/Pyroclast/issues/48) it went away once HIP saw only the card: `$env:HIP_VISIBLE_DEVICES = "1"`. The error message says which number yours has.
+
+**The PC goes down while a prompt is read?** Black screen, fans at full speed, then a restart: on one PC with an RX 6800 XT, Windows and NemoChonk in 2 bits that went away with the environment variable
+`PYROCLAST_CARD_COPIES` set to `off`: `$env:PYROCLAST_CARD_COPIES = "off"`. Reading a prompt then copies no experts from place to place inside the card. Only files with experts of several sizes do that, such as NemoChonk in 2 and
+3 bits; for all others the setting changes nothing. It was as fast there. The cause is not known, so please tell if it helps you too.
 
 **"The model's scores are no numbers any more", or one word again and again?** The graphics card has probably miscalculated. On [one PC](https://github.com/AlienTekOrigin/Pyroclast/issues/135) it was undervolted by 125 mV, and at 50 mV
 the fault was gone. Games can run fine with such settings all the same. Please try the card's standard settings, and run `pyroclast check`: "identical to the last bit" has to say `yes` everywhere.
@@ -320,12 +389,12 @@ many texts. So `serve` counts which experts your chats really use, and the next 
 - **On the Status page** a fire shows what is learnt: the bigger it is, the more. Its outline is real, a place along it for each layer of the model, and the height for how many of the layer's experts your chats need. Below it stands how much of what earlier chats needed was in memory at this start, and how much it would have been without learning.
 - **What it brings:** with Qwen3.8-Flash-Next and `--ram 50`, the first 300 tokens after a start came 8 to 12% faster for code and 3 to 6% faster for everyday questions, also when the chats before were about something else.
   Pyroclast notices new topics by itself after some 160 tokens, so the difference then gets smaller.
-- **What is noted:** how often each expert was used, in a file of about 100 KB for each model, in the folder `expert-use` beside the program. No words, nothing about what was said. Older counts fade. Delete the folder to start afresh.
+- **What is noted:** how often each expert was used, in a file of about 100 KB for each model, in the folder `expert-use` beside the program. No words, nothing about what was said. Older counts fade. Delete the folder to start afresh. The environment variable `PYROCLAST_NOTES` names another folder for `expert-use` and `page-lock.txt`, for example where nothing can be written beside the program.
 - **Off:** **Learn from your chats** in the settings, or `--learn off`. The other commands, such as `bench` and `check`, never learn or look.
 
 ## API
 
-`POST /v1/chat/completions` and `POST /v1/responses`, streaming or not. The Responses API is stateless: send the full conversation in `input`;
+`POST /v1/chat/completions` and `POST /v1/responses`, streaming or not. With [`--api-key`](#a-key-for-page-and-api) every request needs the key, except `/health`. The Responses API is stateless: send the full conversation in `input`;
 `previous_response_id` and `conversation` are not supported. Also `/v1/models`, `/v1/models/{id}`, `/v1/context`, `/health`, `/stats`, `/status` (busy or not, sizes of the last request), `/metrics` (counters
 for Prometheus, named as in llama.cpp), `/props` and [`/slots`](#chats-that-outlast-a-restart). While the model loads, `/health` answers with
 code 503 and `"status":"loading"`; chat requests wait until it is ready.

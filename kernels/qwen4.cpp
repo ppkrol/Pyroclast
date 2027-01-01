@@ -502,13 +502,13 @@ PER_T(MIX)
 
 // ================================================================ the four residual streams
 // Adds an update (times one factor per stream) to the streams, then normalizes each for the next mixer and works out the
-// factors of the update after that. One group per token.
+// factors of the update after that. One group per token. MIXES: false if no mixer ever follows; the registers for that are free then.
 struct EnterArgs {
     f32* st; const void* u; const f32* inj; const f32* norm; const f32* winj; void* xn; f32* inj2; f32 eps; i32 pad;
     const struct Route* route; const f32* part; const volatile u32* flag; const f32* cpu; u32 seq;  // decode's experts
     const f32* wts; const u8* on_gpu; const f32* x; const f32* gate;                                // a prompt's experts
 };
-template <class F, class U> DEV void enter(const EnterArgs& a, U u) {
+template <class F, bool MIXES = true, class U> DEV void enter(const EnterArgs& a, U u) {
     LDS f32 sums[GW][4];
     const int l = tid(), wave = l >> 5;
     const i64 t = gid();
@@ -517,9 +517,9 @@ template <class F, class U> DEV void enter(const EnterArgs& a, U u) {
 #pragma unroll
     for (int s = 0; s < STREAMS; ++s)
 #pragma unroll
-        for (int i = 0; i < 8; ++i) { x[s][i] = st[s * H + i * GH + l]; n[s][i] = a.norm ? a.norm[s * H + i * GH + l] : 0.0f; }
+        for (int i = 0; i < 8; ++i) { x[s][i] = st[s * H + i * GH + l]; n[s][i] = MIXES && a.norm ? a.norm[s * H + i * GH + l] : 0.0f; }
     f32 w[4][STREAMS][8];                                  // read here, not where they are used: that would be one more wait for VRAM
-    if (a.winj)
+    if (MIXES && a.winj)
 #pragma unroll
         for (int j = 0; j < 4; ++j)
 #pragma unroll
@@ -540,7 +540,7 @@ template <class F, class U> DEV void enter(const EnterArgs& a, U u) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) st[s * H + i * GH + l] = x[s][i];
     }
-    if (!a.norm) return;
+    if (!MIXES || !a.norm) return;
 #pragma unroll
     for (int s = 0; s < STREAMS; ++s) {
         f32 q = 0;
@@ -632,7 +632,7 @@ KERNEL WG(GH) void d_enter_moe(EnterArgs a) {
         }
     });
 }
-// x = the experts' input (f16), gate = the shared expert's own gate row.
+// x = the experts' input (f16), gate = the shared expert's own gate row. In prompts the next mixer's part is a launch of its own.
 KERNEL WG(GH) void p_enter_moe(EnterArgs a) {
     LDS f32 sums[GW];
     const int l = tid();
@@ -647,24 +647,30 @@ KERNEL WG(GH) void p_enter_moe(EnterArgs a) {
 #pragma unroll
     for (int i = 0; i < GW; ++i) g += sums[i];
     g = sigmoid(g);
-    enter<f16>(a, [&](f32* v) {
+    enter<f16, false>(a, [&](f32* v) {
 #pragma unroll
         for (int i = 0; i < 8; ++i) v[i] = 0.0f;
-        // Only a token that the CPU did something for has a row to fetch over PCIe; that of any other would be zeros.
-        bool all = true;
+        // Everything is loaded and then added only where it counts, as in d_enter_moe: no load waits for the one before.
+        bool on[KX], all = true; f32 w[KX], q[KX][8], u[8];
 #pragma unroll
-        for (int k = 0; k < KX; ++k) all &= a.on_gpu[t * KX + k] != 0;
+        for (int k = 0; k < KX; ++k) { on[k] = a.on_gpu[t * KX + k] != 0; w[k] = a.wts[t * KX + k]; all &= on[k]; }
+#pragma unroll
+        for (int k = 0; k < KX; ++k)
+#pragma unroll
+            for (int i = 0; i < 8; ++i) q[k][i] = a.part[(t * KX + k) * H + i * GH + l];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) u[i] = (f32)((const f16*)a.u)[t * H + i * GH + l];
+        // Only a token that the CPU did something for has a row to fetch over PCIe; that of any other would be zeros.
         if (a.cpu && !all) {
 #pragma unroll
             for (int i = 0; i < 8; ++i) v[i] = a.cpu[t * H + i * GH + l];
         }
 #pragma unroll
         for (int i = 0; i < 8; ++i) {
-            const int h = i * GH + l;
             f32 x = v[i];
 #pragma unroll
-            for (int k = 0; k < KX; ++k) if (a.on_gpu[t * KX + k]) x += a.wts[t * KX + k] * a.part[(t * KX + k) * H + h];
-            v[i] = x + g * (f32)((const f16*)a.u)[t * H + h];
+            for (int k = 0; k < KX; ++k) { const f32 y = x + w[k] * q[k][i]; x = on[k] ? y : x; }
+            v[i] = x + g * u[i];
         }
     });
 }
@@ -1587,7 +1593,7 @@ template <int FMT> DEV void pmul(const PMulArgs& a) {
     const int t0 = (a.rows ? gidy() : gid()) * 128, r0 = (a.rows ? gid() : gidy()) * 128;
     Acc<4, 4> c;
     gemm<FMT, 2, 2, 4, 4, 32>(m, a.w, a.s, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c);
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) {
+    gemm_out(c, [&](int t, int r, f32 v) {
         if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = (f16)(v * a.scale);
     });
 }
@@ -1609,7 +1615,7 @@ KERNEL WG(128) W8 void p_mul_k(PMulKArgs a) {
         case 6: gemm<K6, 2, 2, 4, 4, 32>(m, a.w, 0, a.K, r0, a.N, a.T - t0, x, c); break;
         default: gemm<XR4, 2, 2, 4, 4, 32>(m, a.w, 0, a.K, r0, a.N, a.T - t0, x, c);
     }
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) {
+    gemm_out(c, [&](int t, int r, f32 v) {
         if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.stride + r0 + r] = (f16)v;
     });
 }
@@ -1619,18 +1625,30 @@ KERNEL WG(256) void p_low(PMulArgs a) {
     const int t0 = gid() * 128, r0 = gidy() * 64;
     Acc<2, 2> c;
     gemm<Q8, 4, 2, 2, 2, 64>(m, a.w, a.s, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c);
-    gemm_out<4, 2, 2>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * LOW + r0 + r] = (f16)silu(v * 0.25f); });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * LOW + r0 + r] = (f16)silu(v * 0.25f); });
 }
 // The same in two steps: a group multiplies all rows with an eighth of the columns, so that every input is fetched once and not
 // once per 64 rows; then the eighths are added. y: [token][eighth][row], FP32.
 #define LOW_SPLIT 8
 struct PLowArgs { const u8* w; const u8* s; const f16* x; f32* part; f16* y; i32 T; f32 scale; };
+// Half of the waves unpack while the others multiply (`gemm_roles`); on RDNA 2, where nobody has measured that, all do both: `squeeze` in graph.rs.
+#if RDNA2
 KERNEL WG(LOW) void p_low1(PLowArgs a) {
     LDS Tile<128, LOW, 64> m;
+#else
+KERNEL WG(LOW * 2) void p_low1(PLowArgs a) {
+    LDS Tile<128, LOW, 32> m[2];
+#endif
     const int t0 = gid() * 128, e = gidy(), k0 = e * (WIDE / LOW_SPLIT);
+    const auto x = [&](int t) { return a.x + (i64)(t0 + t) * WIDE + k0; };
     Acc<4, 4> c;
-    gemm<Q8, 2, LOW / 64, 4, 4, 64>(m, a.w + k0, a.s + k0 / 16, WIDE, 0, LOW, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * WIDE + k0; }, c, WIDE / LOW_SPLIT);
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.part[((i64)(t0 + t) * LOW_SPLIT + e) * LOW + r] = v; });
+#if RDNA2
+    gemm<Q8, 2, LOW / 64, 4, 4, 64>(m, a.w + k0, a.s + k0 / 16, WIDE, 0, LOW, a.T - t0, x, c, WIDE / LOW_SPLIT);
+#else
+    gemm_roles<Q8, 2, LOW / 64, 4, 4, 32>(m, a.w + k0, a.s + k0 / 16, WIDE, 0, LOW, a.T - t0, x, c, {}, WIDE / LOW_SPLIT);
+    if (multiplies(LOW))
+#endif
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.part[((i64)(t0 + t) * LOW_SPLIT + e) * LOW + r] = v; });
 }
 // The same for a squeeze that the file has as bf16; its factor is a power of two, so it may go in before the eighths are added.
 KERNEL WG(LOW) void p_lowh1(PLowArgs a) {
@@ -1638,7 +1656,7 @@ KERNEL WG(LOW) void p_lowh1(PLowArgs a) {
     const int t0 = gid() * 128, e = gidy(), k0 = e * (WIDE / LOW_SPLIT);
     Acc<4, 4> c;
     gemm<F16P, 2, LOW / 64, 4, 4, 64>(m, a.w + k0 * 2, 0, WIDE, 0, LOW, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * WIDE + k0; }, c, WIDE / LOW_SPLIT);
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.part[((i64)(t0 + t) * LOW_SPLIT + e) * LOW + r] = v * a.scale; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.part[((i64)(t0 + t) * LOW_SPLIT + e) * LOW + r] = v * a.scale; });
 }
 KERNEL WG(LOW) void p_low2(PLowArgs a) {
     const int t = gid(), r = tid();
@@ -1681,7 +1699,7 @@ KERNEL WG(128) W8 void p_router(PRouterArgs a) {
     const int t0 = gidy() * 128, r0 = gid() * 128;
     Acc<4, 4> c;
     gemm<F16P, 2, 2, 4, 4, 32>(m, a.w, 0, H, r0, EXPERTS, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * H; }, c);
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * EXPERTS + r0 + r] = v * a.scale; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * EXPERTS + r0 + r] = v * a.scale; });
 }
 struct PRouteArgs { const f32* logits; u32* ids; f32* wts; };
 KERNEL WG(32) void p_route(PRouteArgs a) {
@@ -1693,24 +1711,24 @@ KERNEL WG(32) void p_route(PRouteArgs a) {
         for (int k = 0; k < KX; ++k) { a.ids[t * KX + k] = ids[k]; a.wts[t * KX + k] = wts[k]; }
 }
 // silu(gate) * up of the results of a wave, whose four row blocks are gate, gate, up, up. store(token in tile, row, value).
-template <int TW, class Store> DEV void pair_out(const Acc<4, 4>& c, f32 scale, Store store) {
-    const int l = tid(), wave = l >> 5, n = l & 31;
+template <class Store> DEV void pair_out(const Acc<4, 4>& c, f32 scale, Store store) {
+    const int n = tid() & 31;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
         for (int i = 0; i < 2; ++i)
 #pragma unroll
-            for (int q = 0; q < 8; ++q) store(mm_token((wave % TW) * 64 + j * 16, n, q), (wave / TW) * 32 + i * 16 + (n & 15), silu(c.c[j][i][q] * scale) * (c.c[j][i + 2][q] * scale));
+            for (int q = 0; q < 8; ++q) store(mm_token(c.t0 + j * 16, n, q), c.n0 / 2 + i * 16 + (n & 15), silu(c.c[j][i][q] * scale) * (c.c[j][i + 2][q] * scale));
 }
 // The same with a factor each for gate and up.
-template <int TW, class Store> DEV void pair_out2(const Acc<4, 4>& c, f32 fg, f32 fu, Store store) {
-    const int l = tid(), wave = l >> 5, n = l & 31;
+template <class Store> DEV void pair_out2(const Acc<4, 4>& c, f32 fg, f32 fu, Store store) {
+    const int n = tid() & 31;
 #pragma unroll
     for (int j = 0; j < 4; ++j)
 #pragma unroll
         for (int i = 0; i < 2; ++i)
 #pragma unroll
-            for (int q = 0; q < 8; ++q) store(mm_token((wave % TW) * 64 + j * 16, n, q), (wave / TW) * 32 + i * 16 + (n & 15), silu(c.c[j][i][q] * fg) * (c.c[j][i + 2][q] * fu));
+            for (int q = 0; q < 8; ++q) store(mm_token(c.t0 + j * 16, n, q), c.n0 / 2 + i * 16 + (n & 15), silu(c.c[j][i][q] * fg) * (c.c[j][i + 2][q] * fu));
 }
 // The shared expert's first half: y [T][512].
 struct PSharedArgs { const u8* w; const f16* x; f16* y; i32 T; f32 scale; };
@@ -1721,11 +1739,11 @@ KERNEL WG(128) W8 void p_shared1(PSharedArgs a) {
 #ifdef ANY
     const AnyM gate = any_shared(a.w, as_u32(a.scale), false), up = any_shared(a.w, as_u32(a.scale), true);
     gemm<ANYT, 2, 2, 4, 4, 32>(m, a.w, 0, H, g * 128, 2 * XM, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * H; }, c, 0, AnyRows<true, false>{gate, up, XM, H, g * 64});
-    pair_out<2>(c, 1.0f, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * XM + g * 64 + r] = (f16)v; });
+    pair_out(c, 1.0f, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * XM + g * 64 + r] = (f16)v; });
     return;
 #endif
     gemm<SHARED, 2, 2, 4, 4, 32>(m, a.w, shared_scales(a.w, 2 * XM, H), H, g * 128, 2 * XM, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * H; }, c);
-    pair_out<2>(c, a.scale, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * XM + g * 64 + r] = (f16)v; });
+    pair_out(c, a.scale, [&](int t, int r, f32 v) { if (t0 + t < a.T) a.y[(i64)(t0 + t) * XM + g * 64 + r] = (f16)v; });
 }
 // Routed experts: up to 128 tokens of one expert per group. task = token * 8 + rank.
 struct Group { const u8* expert; u32 off; u32 cnt; };
@@ -1757,11 +1775,11 @@ KERNEL WG(256) void p_expert1(ExpertArgs a) {
         case 1: gemm<IQ4T, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert, 0, H, y * 256, 2 * XM, g.cnt, x, c); break;
         default: gemm<IQ4XT, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert, 0, H, y * 256, 2 * XM, g.cnt, x, c);
     }
-    pair_out<2>(c, 1.0f, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
+    pair_out(c, 1.0f, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
 #elif defined(NV4)
     gemm<NV4T, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert, 0, H, y * 256, 2 * XM, g.cnt, x, c);
     const f32* f = (const f32*)(g.expert + NV_FACTORS);
-    pair_out2<2>(c, f[0], f[1], [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
+    pair_out2(c, f[0], f[1], [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
 #else
 #ifdef ANY
     const AnyM gate = any_gate(g.expert, a.kind), up = any_up(g.expert, a.kind);
@@ -1784,7 +1802,7 @@ KERNEL WG(256) void p_expert1(ExpertArgs a) {
 #else
     gemm<Q8T, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert, g.expert + X1, H, y * 256, 2 * XM, g.cnt, x, c);
 #endif
-    pair_out<2>(c, 1.0f, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
+    pair_out(c, 1.0f, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.inter[(i64)(g.off + t) * XM + y * 128 + r] = (f16)v; });
 #endif
 }
 KERNEL WG(256) void p_expert2(ExpertArgs a) {
@@ -1804,11 +1822,11 @@ KERNEL WG(256) void p_expert2(ExpertArgs a) {
         case 1: gemm<IQ4T, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert + IQ_DOWN, 0, XM, r0, H, g.cnt, x, c); break;
         default: gemm<IQ4XT, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert + IQ_DOWN, 0, XM, r0, H, g.cnt, x, c);
     }
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v; });
 #elif defined(NV4)
     gemm<NV4T, 2, 4, 4, 4, 64, FEW_ROWS>(m, g.expert + NV_DOWN, 0, XM, r0, H, g.cnt, x, c);
     const f32 fd = ((const f32*)(g.expert + NV_FACTORS))[2];
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v * fd; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v * fd; });
 #else
 #ifdef ANY
     const AnyM down = any_down(g.expert, a.kind);
@@ -1835,7 +1853,7 @@ KERNEL WG(256) void p_expert2(ExpertArgs a) {
     const u8* w = g.expert + X1 + X1S;
     gemm<Q8T, 2, 4, 4, 4, 64, FEW_ROWS>(m, w, w + X2, XM, r0, H, g.cnt, x, c);
 #endif
-    gemm_out<2, 4, 4>(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v; });
+    gemm_out(c, [&](int t, int r, f32 v) { if (t < (int)g.cnt) a.part[(i64)a.tasks[g.off + t] * H + r0 + r] = v; });
 #endif
 }
 

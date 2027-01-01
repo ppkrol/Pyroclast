@@ -12,6 +12,77 @@ Speeds are from an RX 7900 XTX with a Ryzen 9 9950X3D. All numbers: [from versio
 
 It was tested on one PC (RX 7900 XTX, Ryzen 7 5800X3D, 64 GB of RAM, Windows 11).
 
+## 0.7.6 - 2026-12-31
+
+**New**
+- **The Status page shows what limits the speed**, as a picture of the PC: SSD, processor and RAM, graphics card, and choosing the words. The part that holds up the writing glows, a light runs around those that work right now, and dots show which way data flows and how fast. The numbers are averages over all chats with a model, beside what the hardware can do.
+- **The model has its icon on the Status page**, with its file, its size and what it can do.
+- **The page for other devices, with a login:** `pyroclast serve --ui` serves page and API on one address, and `--api-key` lets in only who knows the key, by [D4rkTT](https://github.com/D4rkTT) (#134).
+- **Address and port for other devices** can be chosen on the Setup page or with `--lan-bind` and `--lan-port`, and the Status page shows where the model's weights are, by [CodeXTF2](https://github.com/CodeXTF2) (#169).
+- **The menu folds to its icons**, by [sonjek](https://github.com/sonjek) (#207).
+- **Packages for Linux distributions:** the build takes the usual variables `ROCM_PATH`, `HIP_PATH`, `HIPCXX`, `HIP_DEVICE_LIB_PATH` and `GPU_TARGETS`, and Pyroclast finds a HIP runtime among the system's own libraries, asked for by [dmach](https://github.com/dmach) (#210). Tried on Windows only so far.
+
+**Faster**
+- **Gemma 4 31B reads about 3% faster**: 1,205 -> 1,237 tok/s with a prompt of 8K tokens.
+- **NemoChonk reads very long prompts about 1% faster** (96K tokens), by [NickyADuck](https://github.com/NickyADuck) (#205).
+- **Muse Glimmer writes faster on RDNA 3**, by [fritanga](https://github.com/fritanga) (#211). It depends on the power limit: 1% on our card with the INT4 file, 3 to 8% on the author's RX 7900 XTX at 300 and 400 W. RDNA 2 and 4 calculate as before until somebody has tried it there.
+
+All models were measured again with BetterBench, in tok/s, against the last version that was measured with the same file. Reading is the average of 2K to 32K prompts. [All numbers](docs/bench-results/v0.7.6/README.md)
+
+| Model | Before | Writing | Reading |
+|---|---|--:|--:|
+| NemoChonk 95B | 0.6.3 | 225 -> **237** | 5,175 -> **5,694** |
+| Qwen4 4-bit | 0.6.3 | 306 -> **312** | 7,287 -> **7,625** |
+| Qwen4 8-bit | 0.6.3 | 211 -> **209** | 6,550 -> **6,591** |
+| Qwen4 3-bit | 0.6.3 | 324 -> **315** | 7,309 -> **7,695** |
+| Muse Glimmer 4-bit | 0.6.3 | 177 -> **199** | 1,650 -> **1,666** |
+| Muse Glimmer INT4 | 0.6.3 | 227 -> **258** | 1,658 -> **1,682** |
+| Muse Glimmer 3-bit | 0.6.3 | 241 -> **269** | 1,548 -> **1,530** |
+| Gemma 4 26B-A4B | 0.7.0 | 384 -> **404** | 5,933 -> **6,434** |
+| Gemma 4 31B | 0.7.0 | 159 -> **176** | 1,079 -> **1,110** |
+| DeepSeek V4.1 Flash, 2-bit | 0.5.11 | 48 -> **48** | 1,549 -> **1,744** |
+| Qwen3.8-Flash-Next, UD-IQ4_XS | none | **100** | **3,046** |
+
+**Fixed**
+- **Docker:** one card out of several can be chosen, Pyroclast's notes outlive the container, and errors are clearer, by [ramontriton](https://github.com/ramontriton) (#209).
+- **Every page fits narrow windows.** At about 900 pixels the Models page lost the names of the models, and the chat its send button.
+- **A page that was left open over an update loads itself anew.**
+
+## 0.7.5 - 2026-12-31
+
+**Faster**
+
+Measured against 0.7.4 with `pyroclast bench`, in tok/s:
+
+| Model | Prompt | Reading | | Writing |
+|---|--:|--:|--:|--:|
+| DeepSeek V4.1 Flash, 2-bit | 16K | 2,018 -> **2,171** | +7.6% | no clear difference |
+| NemoChonk, 4-bit | 32K | 5,731 -> **6,051** | +5.6% | 208 -> 208 |
+| Gemma 4 31B, 4-bit | 8K | 1,205 -> **1,247** | +3.5% | 172 -> **180**\* |
+| Qwen4 35B-A3B, 4-bit | 8K | 8,440 -> **8,687** | +2.9% | 361 -> 360 |
+| Qwen3.8-Flash-Next, 4-bit | 16K | 3,608 -> **3,714** | +2.9% | no clear difference |
+| Gemma 4 26B, 4-bit | 8K | 7,517 -> **7,569** | +0.7% | 414 -> **427** |
+
+NemoChonk in BetterBench, one run each: 2K 4,778 -> 4,894, 8K 5,419 -> 5,879, 16K 5,573 -> 5,914, 32K 5,581 -> 5,937 tok/s.
+
+\* In BetterBench, with a build from shortly before this version.
+
+- **DeepSeek reads prompts about 7% faster**, by [leisenx111](https://github.com/leisenx111) (#198): half of the threads unpack the next weights while the others multiply. Prompts of 64,000 tokens gain more, because the card now reads 32,768 tokens at a time where it has room for that.
+- **NemoChonk reads about 6% faster**, with the same results to the last bit. Groups with few words of an expert left half of the threads idle, and the weights of the experts' second half waited for each other on their way into the card's fast memory.
+- **Qwen4 and Qwen3.8-Flash-Next read about 3% faster.**
+- **Gemma 4 writes 3 to 5% faster**, and the 31B reads 3% faster.
+- **RDNA 2:** NemoChonk in i-quants read about 6% slower since 0.7.3 (#200, reported by [douggreer](https://github.com/douggreer)). The calculation runs in its old order again there. We have no such card: please tell us whether it is as fast as before.
+
+**New**
+- **DeepSeek V4.1 Flash in IQ1_S**, the smallest file so far, by [tuukka-miettinen](https://github.com/tuukka-miettinen) (#195).
+- **Names of a proxy**, such as llama-swap, can be set on the Settings page and not only with `--hosts`, by [ramontriton](https://github.com/ramontriton) (#196, #194).
+- **Docker:** a script writes the `.env` file, and the container has fewer rights, by [ramontriton](https://github.com/ramontriton) (#197).
+- **`PYROCLAST_CARD_COPIES=off`** for PCs that crash while NemoChonk in i-quants reads a prompt, by [douggreer](https://github.com/douggreer) (#199).
+
+**Fixed**
+- **The graph of the reading speed moves while a prompt is read**, not only when it is done, by [ppkrol](https://github.com/ppkrol) (#204, #201).
+- **Qwen4 files whose word table is laid out differently load**, by [cwtopel](https://github.com/cwtopel) (#203, #202).
+
 ## 0.7.4 - 2026-12-31
 
 **Fixed**

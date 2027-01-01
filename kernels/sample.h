@@ -138,18 +138,20 @@ DEV u32 before(u32& sum) {                                 // the sum over the l
     o = swap16(sum); if (lane & 16) pre += o; sum += o;
     return pre;
 }
-template <int N> DEV void top_row(const f32* v, i32* out, int n) {
+template <int N, int WG = 256> DEV void top_row_wg(const f32* v, i32* out, int n) {
     LDS u32 hb[2048];
     LDS u32 sel[2];
     LDS u32 c[256][2];
     const int l = tid();
-    if (n <= N) { for (int i = l; i < n; i += 256) out[i] = i; return; }
-    const int run = ((n + 255) / 256 + 15) & ~15, i0 = l * run, i1 = i0 + run < n ? i0 + run : n;   // this thread's values, a contiguous run
+    if (n <= N) { for (int i = l; i < n; i += WG) out[i] = i; return; }
+    const int blocks = (n + 15) >> 4;                   // 16 values each, spread over all threads
+    const int i0a = (int)((i64)l * blocks / WG) * 16, i1a = (int)((i64)(l + 1) * blocks / WG) * 16;
+    const int i0 = i0a < n ? i0a : n, i1 = i1a < n ? i1a : n;   // this thread's values, a contiguous run
     u32 pre = 0, rem = N;
 #pragma unroll 1
     for (int level = 0; level < 3; ++level) {
 #pragma unroll
-        for (int i = l; i < 2048; i += 256) hb[i] = 0;
+        for (int i = l; i < 2048; i += WG) hb[i] = 0;
         barrier();
         const int sh = lshift(level);
         const u32 mask = level == 0 ? 0u : ~0u << lshift(level - 1), dm = level == 2 ? 1023 : 2047;
@@ -200,7 +202,7 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
     barrier();
     u32 g = gp, e = ep;
 #pragma unroll
-    for (int w = 0; w < 8; ++w) if (w < l >> 5) { g += c[w][0]; e += c[w][1]; }
+    for (int w = 0; w < WG / 32; ++w) if (w < l >> 5) { g += c[w][0]; e += c[w][1]; }
     if (gt | eq)
 #pragma unroll 1
         for (int i = i0; i < i1; i += 16) {
@@ -214,7 +216,10 @@ template <int N> DEV void top_row(const f32* v, i32* out, int n) {
             }
         }
 }
-KERNEL WG(256) void t_row(TopArgs a) { top_row<2048>(a.v + (i64)gid() * a.stride, a.out + (i64)gid() * 2048, a.n0 + (int)gid() * a.inc); }
+template <int N> DEV void top_row(const f32* v, i32* out, int n) { top_row_wg<N, 256>(v, out, n); }
+KERNEL WG(256) void t_row(TopArgs a) { top_row_wg<2048>(a.v + (i64)gid() * a.stride, a.out + (i64)gid() * 2048, a.n0 + (int)gid() * a.inc); }
+KERNEL WG(512) void t_row_many(TopArgs a) { top_row_wg<2048, 512>(a.v + (i64)gid() * a.stride, a.out + (i64)gid() * 2048, a.n0 + (int)gid() * a.inc); }
+KERNEL WG(1024) void t_row_more(TopArgs a) { top_row_wg<2048, 1024>(a.v + (i64)gid() * a.stride, a.out + (i64)gid() * 2048, a.n0 + (int)gid() * a.inc); }
 
 #define TOP(p, N, DIV)                                                     \
     KERNEL WG(256) void p##_hist(TopArgs a) { t_hist_<N, DIV>(a); }        \

@@ -1,22 +1,27 @@
 // Watches the engine on our port, whoever started it: /health and /stats a few times per second while a
-// page is open, now and then otherwise. The last speeds of every model are kept in logs/speeds.json.
+// page is open, now and then otherwise. The last speeds of every model are kept in logs/speeds.json, what it has done so far in logs/history.json.
 use super::keeper::{self, Phase};
+use super::history::{self, Counted, History};
 use super::insight::{self, Facts, Log};
 use super::sensors::{self, Now, Sensors};
 use super::Ui;
 use crate::json::{q, J};
+use crate::server::Way;
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant, SystemTime};
 
 const GIB: f64 = (1u64 << 30) as f64;
 
 /// GET on this PC. None if nobody answers in time.
-pub fn ask(port: u16, path: &str) -> Option<String> {
+pub fn ask(port: u16, path: &str) -> Option<String> { ask_as(port, path, "") }
+/// `pass`: the line with the key, if there is one.
+fn ask_as(port: u16, path: &str, pass: &str) -> Option<String> {
     let mut s = connect(port)?;
     s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{pass}Connection: close\r\n\r\n").as_bytes()).ok()?;
     let mut b = vec![];
     let _ = s.take(1 << 20).read_to_end(&mut b);
     let text = String::from_utf8_lossy(&b);
@@ -27,19 +32,19 @@ pub fn ours(health: &str) -> Option<J> { J::parse(health).ok().filter(|h| h.get(
 pub fn connect(port: u16) -> Option<TcpStream> { TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).ok() }
 
 /// Asks the running engine to open or close LAN access. Only the UI process on this PC can call this.
-pub fn set_lan(ui: &Ui, on: bool) -> Result<(), String> {
+pub fn set_lan(ui: &Ui, way: Option<Way>) -> Result<(), String> {
     let port = ui.engine[0];
     let mut s = connect(port).ok_or("No model is running.")?;
     s.set_read_timeout(Some(Duration::from_secs(3))).ok();
     s.set_write_timeout(Some(Duration::from_secs(3))).ok();
-    let body = format!("{{\"on\":{on}}}");
-    s.write_all(format!("POST /_pyroclast/lan HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).map_err(|e| e.to_string())?;
+    let body = way.map_or("{\"on\":false}".into(), |w| format!("{{\"on\":true,\"bind\":\"{}\",\"port\":{}}}", w.ip, w.port.map_or("null".into(), |p| p.to_string())));
+    s.write_all(format!("POST /_pyroclast/lan HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", ui.pass(), body.len()).as_bytes()).map_err(|e| e.to_string())?;
     let mut b = vec![];
     let _ = s.take(1 << 20).read_to_end(&mut b);
     let text = String::from_utf8_lossy(&b);
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let code = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|x| x.parse::<u16>().ok()).unwrap_or(0);
-    if code == 200 { let mut s = ui.seen.lock().unwrap(); (s.lan, s.switched) = (on, s.switched + 1); return Ok(()); }
+    if code == 200 { let mut s = ui.seen.lock().unwrap(); (s.lan, s.way, s.switched) = (way.is_some(), way.unwrap_or(s.way), s.switched + 1); return Ok(()); }
     let why = J::parse(body).ok().and_then(|j| j.get("error").and_then(|e| e.get("message")).and_then(J::str).map(|x| x.to_string())).unwrap_or_else(|| format!("LAN access could not be switched ({code})."));
     Err(why)
 }
@@ -65,20 +70,23 @@ impl Speeds {
         if wrote >= 20.0 { self.write = Some((wrote, n("predicted_per_second"))); }
     }
 }
-/// The kept speeds of all models, or None if the file cannot be read just now.
-fn all_speeds(ui: &Ui) -> Option<Vec<(String, J)>> {
-    match std::fs::read_to_string(ui.root.join("logs").join("speeds.json")) {
+const SPEEDS: &str = "speeds.json";
+const HISTORY: &str = "history.json";
+/// What is kept of all models in one of these files, or None if it cannot be read just now.
+fn kept(ui: &Ui, file: &str) -> Option<Vec<(String, J)>> {
+    match std::fs::read_to_string(ui.root.join("logs").join(file)) {
         Ok(t) => match J::parse(&t) { Ok(J::Obj(o)) => Some(o), _ => None },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(vec![]),
         Err(_) => None,
     }
 }
-pub fn speeds(ui: &Ui) -> HashMap<String, Speeds> { all_speeds(ui).unwrap_or_default().iter().map(|(k, v)| (k.clone(), Speeds::from(v))).collect() }
-fn keep(ui: &Ui, name: &str, s: &Speeds) {
-    let (Some(mut all), Ok(new)) = (all_speeds(ui), J::parse(&s.json())) else { return };
+pub fn speeds(ui: &Ui) -> HashMap<String, Speeds> { kept(ui, SPEEDS).unwrap_or_default().iter().map(|(k, v)| (k.clone(), Speeds::from(v))).collect() }
+fn done_so_far(ui: &Ui, name: &str) -> History { kept(ui, HISTORY).unwrap_or_default().iter().find(|x| x.0 == name).map_or(History::default(), |x| History::from(&x.1)) }
+fn keep(ui: &Ui, file: &str, name: &str, json: &str) {
+    let (Some(mut all), Ok(new)) = (kept(ui, file), J::parse(json)) else { return };
     if let Some(x) = all.iter_mut().find(|x| x.0 == name) { x.1 = new; } else { all.push((name.into(), new)); }
     let _ = std::fs::create_dir_all(ui.root.join("logs"));
-    let _ = super::settings::replace(&ui.root.join("logs").join("speeds.json"), &J::Obj(all).python());
+    let _ = super::settings::replace(&ui.root.join("logs").join(file), &J::Obj(all).python());
 }
 
 #[derive(Clone, Default)]
@@ -102,13 +110,14 @@ pub struct Seen {
     hears: bool, speaks: bool, ctx: usize, fit: usize, experts: usize,
     doing: &'static str, began: Option<Instant>, first: f64, total: f64, active: usize, queued: usize, slots: usize, agents: Vec<Agent>,
     prompt: Option<[f64; 4]>, // of the one being read: tokens known, all, known from before, milliseconds so far
+    knows: Marks, // seconds and tokens of that prompt, for its speed right now
     marks: Marks, paces: HashMap<usize, Marks>, raw: Option<J>, last: Speeds, chat: usize,
     pc: Pc,
     /// which process `log` and `from` are about; `mine`: it has given our logs folder its lines
     pid: Option<u32>, mine: bool,
     /// a script or a terminal started it, but from this very program: then the page may stop it too
     same: bool, from: Option<SystemTime>, log: Log,
-    lan: bool, lan_control: bool,
+    lan: bool, lan_control: bool, way: Way,
     /// How often this page has switched `lan`: a status asked for before that is out of date.
     switched: u32,
     prompts: (f64, f64), // tokens read, and tokens that were still there
@@ -117,6 +126,7 @@ pub struct Seen {
     quick: Option<f64>, // a prompt that was read between two looks
     past: VecDeque<Past>, // the last minute
     learnt: Option<Learnt>,
+    storage: Option<[f64; 3]>, token_time: Option<[f64; 5]>, history: History,
 }
 /// Which experts the chats use, if the engine counts that: see src/habit.rs. `fire`: four numbers for every layer, none above `experts`.
 #[derive(Clone, PartialEq, Debug)]
@@ -149,6 +159,7 @@ impl Seen {
         (self.hears, self.speaks) = (has("audio"), has("speech"));
         (self.version, self.sees, self.ctx, self.fit, self.experts) = (s("version"), has("vision"), n("max_ctx"), n("vram_experts"), n("total_experts"));
         (self.lan, self.lan_control) = (h.get("lan").is_some_and(J::is_true), h.get("lan_control").is_some_and(J::is_true));
+        self.way = Way::new(&s("lan_bind"), h.get("lan_port").and_then(J::num), 0).unwrap_or_default();
     }
     /// Takes /stats. Whether there are new last speeds.
     fn stats(&mut self, s: &J) -> bool {
@@ -165,12 +176,15 @@ impl Seen {
         }
         self.total = total;
         self.learnt = s.get("learnt").and_then(Learnt::of);
-        self.prompt = s.get("prompt").and_then(|p| <[f64; 4]>::try_from(p.arr().iter().filter_map(J::num).collect::<Vec<_>>()).ok());
+        fn numbers<const N: usize>(s: &J, key: &str) -> Option<[f64; N]> { s.get(key).and_then(|v| v.arr().iter().filter_map(J::num).collect::<Vec<_>>().try_into().ok()) }
+        (self.storage, self.token_time) = (numbers(s, "storage"), numbers(s, "token_time"));
+        let before = std::mem::replace(&mut self.prompt, s.get("prompt").and_then(|p| <[f64; 4]>::try_from(p.arr().iter().filter_map(J::num).collect::<Vec<_>>()).ok()));
+        self.follow(before);
         // reading is counted after every portion of a prompt, with one chat that is the whole prompt
         if let Some([tokens, ms]) = s.get("read").map(|r| r.arr().iter().filter_map(J::num).collect::<Vec<_>>()).as_deref() {
             let (new, took) = self.count.replace((*tokens, *ms)).map_or((0.0, 0.0), |c| (tokens - c.0, ms - c.1));
             // a follow-up of a few tokens says nothing about the speed
-            if new >= 20.0 && took > 0.0 { let v = new / took * 1000.0; if self.slots > 1 && new >= 1000.0 { self.last.long = v; } if !self.know_read(v) { self.quick = Some(v); } }
+            if new >= 20.0 && took > 0.0 { let v = new / took * 1000.0; if self.slots > 1 && new >= 1000.0 { self.last.long = v; } if !self.know_read(v) && !self.past.back().is_some_and(|p| p.reads) { self.quick = Some(v); } }
         }
         if doing == "writing" { mark(&mut self.marks, now, total); }
         self.agents = s.get("agents").map_or(vec![], |a| a.arr().iter().map(|a| {
@@ -193,6 +207,8 @@ impl Seen {
             self.same = pid.is_some_and(super::pc::is_us);
             self.past.clear();
             (self.count, self.quick) = (None, None);
+            self.history.pause();
+            self.knows.clear();
         }
         self.from = from;
         if pid.is_none() { return; }
@@ -207,21 +223,29 @@ impl Seen {
         let write = if self.doing == "writing" { steady(&self.marks) } else { Some(0.0) };
         if let Some(v) = write { self.know(v); }
         let reads = self.doing == "reading" || self.agents.iter().any(|a| a.state == "reading");
-        let read = self.quick.take().or(if reads { None } else { Some(0.0) });
+        let now = if reads { steady(&self.knows) } else { None };
+        if let Some(v) = now { self.know_read(v); }
+        let read = self.quick.take().or(if reads { now } else { Some(0.0) });
         self.past.push_back(Past { at: Instant::now(), reads, read, write });
+    }
+    /// Notes how far the prompt is. `before`: what was said of it last time. Its own clock counts, which stands still between two portions.
+    fn follow(&mut self, before: Option<[f64; 4]>) {
+        let Some([known, all, had, ms]) = self.prompt else { self.knows.clear(); return };
+        if before.is_none_or(|b| b[1] != all || b[2] != had || b[3] > ms) { self.knows.clear(); } // another one
+        if ms > 0.0 && self.knows.back().is_none_or(|k| ms / 1000.0 > k.0) { mark(&mut self.knows, ms / 1000.0, known); }
     }
     /// The beginning of an answer gets the speed that was measured over it.
     fn know(&mut self, v: f64) { for p in self.past.iter_mut().rev().take_while(|p| p.write.is_none()) { p.write = Some(v); } }
-    /// The same for a portion of a prompt. False if nobody saw it being read.
+    /// The same for a prompt, or a portion of one. False if there was nothing without a speed.
     fn know_read(&mut self, v: f64) -> bool {
         let mut any = false;
         for p in self.past.iter_mut().rev().take_while(|p| p.read.is_none()) { p.read = Some(v); any = true; }
         any
     }
     /// The numbers for insight.rs.
-    fn facts<'a>(&'a self, loading: bool, stage: &'a str, doing: &'a str) -> Facts<'a> {
+    fn facts(&self) -> Facts {
         let left = self.pc.now.own.map_or(0.0, |(card, ram)| (self.most - card).min(ram - self.least.min(ram)) / GIB);
-        Facts { loading, stage, doing, since: self.began.map_or(0.0, |t| t.elapsed().as_secs_f64()), left, hot: self.pc.now.hot, load: self.pc.now.load, ram_free: self.pc.ram.map(|r| r.0 as f64 / GIB), fit: self.fit, experts: self.experts, hit: self.log.hit, step: self.log.step,
+        Facts { left, hot: self.pc.now.hot, ram_free: self.pc.ram.map(|r| r.0 as f64 / GIB), fit: self.fit, experts: self.experts, step: self.log.step,
             wrote: self.total, read: self.prompts.0, kept: self.prompts.1, energy: self.pc.energy, peak: self.log.peak, card_free: self.pc.vram.map(|v| (v.1 - v.0).max(0.0)), wrote_last: self.last.write.is_some(), pictures: self.sees }
     }
     /// The process that is not our child but that we may stop.
@@ -229,10 +253,11 @@ impl Seen {
     /// Another model: nothing of the one before holds any more.
     fn become_(&mut self, ui: &Ui, name: &str) {
         if self.name == name { return; }
-        *self = Seen { name: name.into(), last: speeds(ui).remove(name).unwrap_or_default(), pc: std::mem::take(&mut self.pc), ..Seen::default() };
+        *self = Seen { name: name.into(), last: speeds(ui).remove(name).unwrap_or_default(), history: done_so_far(ui, name), pc: std::mem::take(&mut self.pc), ..Seen::default() };
     }
 }
 
+fn unix() -> f64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 /// Seconds since this program started: the page's clock for the last minute.
 fn since(t: Instant) -> f64 {
     static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -243,30 +268,35 @@ pub fn run(ui: &Ui) {
     since(Instant::now());
     let (mut n, mut sensed) = (0usize, None::<Instant>);
     let mut sensors = Sensors::new(ui.card.as_ref());
+    let pass = ui.pass();
     loop {
         let watched = ui.asked.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(5));
         let (serial, own_pid) = { let o = ui.own.lock().unwrap(); (o.serial, matches!(o.phase, Phase::Loading | Phase::Ready).then_some(o.pid)) };
         let (ready, up, known, switched) = { let s = ui.seen.lock().unwrap(); (s.ready, s.up, s.pid, s.switched) };
         let port = ui.engine[0];
         let health = if n % 8 == 0 || !ready { Some(ask(port, "/health").and_then(|b| ours(&b))) } else { None };
-        let stats = if ready || matches!(&health, Some(Some(h)) if h.get("status").and_then(J::str) == Some("ok")) { ask(port, "/stats").and_then(|b| J::parse(&b).ok()) } else { None };
-        let metrics = if ready && n % 4 == 0 { ask(port, "/metrics") } else { None };
+        let stats = if ready || matches!(&health, Some(Some(h)) if h.get("status").and_then(J::str) == Some("ok")) { ask_as(port, "/stats", &pass).and_then(|b| J::parse(&b).ok()) } else { None };
+        let metrics = if ready && n % 4 == 0 { ask_as(port, "/metrics", &pass) } else { None };
         // somebody else's engine: its process is the one that listens on the port
         let pid = own_pid.or_else(|| if !up && !matches!(&health, Some(Some(_))) { None } else if known.is_some() && n % 8 != 0 { known } else { sensors::listener(port) });
         let from = pid.and_then(sensors::started);
         let memory = ((watched || up) && sensed.is_none_or(|t| t.elapsed() > Duration::from_secs(1))).then(|| {
-            let hours = sensed.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f64().min(5.0) / 3600.0);
+            let seconds = sensed.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f64().min(5.0));
             let now = sensors.read(pid);
-            let wh = now.power.unwrap_or(0) as f64 * hours;
-            Pc { now, vram: vram(ui), ram: crate::win::free_ram().zip(super::pc::total_ram()), energy: wh }
+            let wh = now.power.unwrap_or(0) as f64 * seconds / 3600.0;
+            (Pc { now, vram: vram(ui), ram: crate::win::free_ram().zip(super::pc::total_ram()), energy: wh }, seconds)
         });
         let mut own = ui.own.lock().unwrap();
         let mut seen = ui.seen.lock().unwrap();
-        if let Some(new) = memory { seen.pc = Pc { energy: seen.pc.energy + if up { new.energy } else { 0.0 }, ..new }; }
+        if let Some((new, seconds)) = memory {
+            // with several agents both may happen at once: then it counts as writing
+            if up && matches!(seen.doing, "reading" | "writing") { let writing = seen.doing == "writing"; seen.history.sense(&new.now, writing, seconds); }
+            seen.pc = Pc { energy: seen.pc.energy + if up { new.energy } else { 0.0 }, ..new };
+        }
         // what was asked before a new start says nothing about the new engine
         if own.serial == serial {
             match &health {
-                Some(Some(h)) => { let name = h.get("model").and_then(J::str).unwrap_or("").to_string(); let lan = (seen.switched != switched).then_some(seen.lan); seen.become_(ui, &name); seen.health(h); if let Some(on) = lan { seen.lan = on; } }
+                Some(Some(h)) => { let name = h.get("model").and_then(J::str).unwrap_or("").to_string(); let lan = (seen.switched != switched).then_some((seen.lan, seen.way)); seen.become_(ui, &name); seen.health(h); if let Some(l) = lan { (seen.lan, seen.way) = l; } }
                 Some(None) => gone(&mut seen),
                 None if stats.is_none() => gone(&mut seen), // it answered before: ask for its health next time
                 None => {}
@@ -276,21 +306,25 @@ pub fn run(ui: &Ui) {
             // ours has ended and a script has started another one: what ours said last is of no interest any more
             if own.phase == Phase::Crashed && seen.up && pid.is_some_and(|p| p != own.pid) { own.phase = Phase::None; }
             if let Some(m) = metrics { let get = |k: &str| m.lines().find_map(|l| l.strip_prefix(k)?.trim().parse().ok()).unwrap_or(0.0); seen.prompts = (get("llamacpp:prompt_tokens_total "), get("llamacpp:prompt_tokens_cached_total ")); }
+            let worked = stats.as_ref().and_then(Counted::of).is_some_and(|c| seen.history.count(c, unix()));
             let fresh = stats.is_some_and(|s| seen.stats(&s));
             seen.remember();
-            let (name, last) = (seen.name.clone(), seen.last.clone());
+            let (name, last, done) = (seen.name.clone(), seen.last.clone(), worked.then(|| seen.history.json()));
             let foreign = seen.up && own.phase == Phase::None;
             let room = if seen.up && seen.ready { seen.ctx } else { 0 };
             drop((own, seen));
             super::connect::learned(ui, &name, room);
-            if fresh && !name.is_empty() { keep(ui, &name, &last); }
+            if !name.is_empty() {
+                if fresh { keep(ui, SPEEDS, &name, &last.json()); }
+                if let Some(h) = done { keep(ui, HISTORY, &name, &h); }
+            }
             if foreign { ui.remember(|k| if k.last.1 != name { k.last = (String::new(), name.clone()); }); }
         } else { drop((own, seen)); }
         n += 1;
         std::thread::sleep(Duration::from_millis(if watched { 350 } else { 2000 }));
     }
 }
-pub fn gone(s: &mut Seen) { (s.up, s.ready, s.doing, s.active, s.queued, s.raw, s.chat) = (false, false, "idle", 0, 0, None, 0); s.agents.clear(); s.marks.clear(); s.prompt = None; (s.pid, s.same, s.from, s.prompts, s.lan, s.lan_control) = (None, false, None, (0.0, 0.0), false, false); }
+pub fn gone(s: &mut Seen) { (s.up, s.ready, s.doing, s.active, s.queued, s.raw, s.chat) = (false, false, "idle", 0, 0, None, 0); s.agents.clear(); s.marks.clear(); s.knows.clear(); s.prompt = None; (s.pid, s.same, s.from, s.prompts, s.lan, s.lan_control) = (None, false, None, (0.0, 0.0), false, false); }
 
 /// GiB of graphics memory in use and in all.
 fn vram(ui: &Ui) -> Option<(f64, f64)> {
@@ -320,18 +354,23 @@ pub fn state(ui: &Ui) -> String {
     let lines = |l: Vec<String>| l.iter().map(|x| q(x)).collect::<Vec<_>>().join(",");
     let secs = |t: Option<Instant>| t.map_or("null".into(), |t| format!("{:.1}", t.elapsed().as_secs_f64()));
     let stage = s.log.stage.unwrap_or("Starting");
-    let mut o = format!("{{\"ui\":\"pyroclast\",\"version\":{},\"port\":{},\"lan\":{},\"lan_control\":{},\"engine\":\"{engine}\",\"own\":{},\"id\":{},\"name\":{},", q(crate::VERSION), ui.engine[0], if live { s.lan } else { false }, if live { s.lan_control } else { false }, ours || s.theirs().is_some(), q(&id), q(&name));
+    // with `serve --ui` it is about our own address, whatever the engine does
+    let (port, lan, control, way) = match ui.front() { Some(f) => (f.ports[0], f.open.load(SeqCst), f.lan.is_some(), f.lan.as_ref().map_or(Default::default(), |l| l.lock().unwrap().way)), None => (ui.engine[0], live && s.lan, live && s.lan_control, s.way) };
+    let way = way.json(port);
+    let mut o = format!("{{\"ui\":\"pyroclast\",\"files\":\"{:x}\",\"version\":{},\"port\":{port},\"served\":{},\"login\":{},\"lan\":{lan},\"lan_control\":{control},{way},\"engine\":\"{engine}\",\"own\":{},\"id\":{},\"name\":{},", super::files(), q(crate::VERSION), ui.served(), ui.front().is_some_and(|f| f.login.is_some()), ours || s.theirs().is_some(), q(&id), q(&name));
     o += &format!("\"since\":{},\"stage\":{},\"why\":{},\"note\":{},\"log\":[{}],", if ours { secs(Some(own.since)) } else { "null".into() }, if engine == "loading" { q(stage) } else { "null".into() },
         q(if crashed { &own.why } else { "" }), q(if ours || crashed { &own.note } else { "" }), if crashed { lines(keeper::last_words(&ui.root)) } else { String::new() });
     o += &format!("\"engine_version\":{},\"pictures\":{},\"hears\":{},\"speaks\":{},\"ctx\":{},\"fit\":{},\"experts\":{},", q(if live { &s.version } else { "" }), live && s.sees, live && s.hears, live && s.speaks, if live { some(s.ctx) } else { "null".into() }, s.fit, s.experts);
     o += &format!("\"doing\":\"{doing}\",\"busy\":{},\"speed\":{:.1},\"tokens\":{},\"active\":{},\"queued\":{},\"slots\":{},\"agents\":[{}],\"prompt\":{},\"chat\":{},", if doing == "idle" { "null".into() } else { secs(s.began) }, if doing == "writing" { steady(&s.marks).unwrap_or(0.0) } else { 0.0 }, (s.total - s.first).max(0.0), s.active, s.queued, s.slots.max(1), if live { agents.join(",") } else { String::new() }, s.prompt.filter(|_| live).map_or("null".into(), |p| format!("[{},{},{},{:.2}]", p[0], p[1], p[2], p[3] / 1000.0)), if live { some(s.chat) } else { "null".into() });
     o += &format!("\"learnt\":{},", s.learnt.as_ref().filter(|_| live).map_or("null".into(), Learnt::json));
+    let numbers = |t: Option<&[f64]>| t.filter(|_| live).map_or("null".into(), |t| format!("[{}]", t.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(",")));
+    o += &format!("\"storage\":{},\"token_time\":{},", numbers(s.storage.as_ref().map(|t| &t[..])), numbers(s.token_time.as_ref().map(|t| &t[..])));
     o += &format!("\"last\":{},\"ram\":{},", s.last.json(), s.pc.ram.map_or("null".into(), |r| format!("[{},{}]", r.1.saturating_sub(r.0), r.1)));
     // ---- the card, the processor, what the model does with them
     let n = &s.pc.now;
     let whole = |x: Option<u32>| x.map_or("null".into(), |x| x.to_string());
     let part = |x: Option<f64>| x.map_or("null".into(), |x| format!("{x:.3}"));
-    o += &format!("\"pc\":{{\"load\":{},\"clock\":{},\"power\":{},\"hot\":{},\"cpu\":{},\"own_cpu\":{}}},", whole(n.load), whole(n.clock), whole(n.power), whole(n.hot), part(n.cpu), part(n.own_cpu));
+    o += &format!("\"pc\":{{\"load\":{},\"memory\":{},\"most\":{},\"clock\":{},\"power\":{},\"hot\":{},\"cpu\":{},\"own_cpu\":{},\"files\":{}}},", whole(n.load), whole(n.memory), whole(n.most), whole(n.clock), whole(n.power), whole(n.hot), part(n.cpu), part(n.own_cpu), n.files.map_or("null".into(), |f| format!("[{:.4},{:.4}]", f[0], f[1])));
     let up = (live || engine == "loading") && s.up;
     let seconds = s.from.filter(|_| up).and_then(|t| t.elapsed().ok()).map(|t| t.as_secs_f64());
     let prompts = s.prompts.0 + s.prompts.1;
@@ -344,9 +383,12 @@ pub fn state(ui: &Ui) -> String {
     }));
     let one = |x: Option<f64>| x.map_or("null".into(), |v| format!("{v:.1}"));
     let past: Vec<String> = s.past.iter().map(|p| format!("[{:.2},{},{},{}]", since(p.at), p.reads, one(p.read), one(p.write))).collect();
-    let f = s.facts(engine == "loading", stage, doing);
-    let v = insight::verdict(&f);
-    o + &format!("\"clock\":{:.2},\"past\":[{}],\"verdict\":{},\"facts\":[{}]}}", since(Instant::now()), if live { past.join(",") } else { String::new() }, if up { format!("[\"{}\",{},{}]", v.0, q(&v.1), q(&v.2)) } else { "null".into() }, if live { lines(insight::facts(&f)) } else { String::new() })
+    let f = s.facts();
+    let two = |v: Option<(String, String)>| v.map_or("null".into(), |v| format!("[{},{}]", q(&v.0), q(&v.1)));
+    // of the last answer while the model runs, else on average
+    let limit = s.token_time.filter(|_| live).map(|t| [t[1], t[2], t[3], t[4]]).or(s.history.parts()).map(history::limit);
+    o += &format!("\"history\":{},\"limit\":{},", s.history.page(), limit.map_or("null".into(), |l| format!("[{},{},{}]", l.0, q(l.1), q(&l.2))));
+    o + &format!("\"clock\":{:.2},\"past\":[{}],\"alarm\":{},\"facts\":[{}]}}", since(Instant::now()), if live { past.join(",") } else { String::new() }, two(insight::alarm(&f).filter(|_| up)), if live { lines(insight::facts(&f)) } else { String::new() })
 }
 
 #[cfg(test)]
@@ -359,6 +401,41 @@ mod tests {
         assert_eq!(of(&l.json()), Some(l));
         for bad in [r#"{"tokens":3,"experts":8,"fire":[[1,2,3]]}"#, r#"{"tokens":3,"experts":8,"fire":[[1,2,3,9]]}"#, r#"{"tokens":3,"experts":0,"fire":[[0,0,0,0]]}"#, r#"{"tokens":3,"experts":8,"fire":[]}"#, r#"{"experts":8,"fire":[[1,2,3,8]]}"#] { assert_eq!(of(bad), None, "{bad}"); }
         assert!(Learnt::of(&J::parse("null").unwrap()).is_none());
+    }
+    #[test] fn a_long_prompt_shows_its_speed_while_it_is_read() {
+        let mut s = Seen::default();
+        // `prompt`: known, all, known from before, milliseconds; `read`: tokens and milliseconds of all that were read
+        let look = |s: &mut Seen, prompt: &str, read: (u32, u32)| {
+            s.stats(&J::parse(&format!(r#"{{"active":{},"decoding":0,"slots":1,"queued":0,"agents":[],"prompt":{prompt},"tokens_total":0,"read":[{},{}],"last":null,"now":1.0}}"#, (prompt != "null") as u32, read.0, read.1)).unwrap());
+            s.remember();
+        };
+        let near = |p: &Past, v: f64| p.read.is_some_and(|r| (r - v).abs() < 1.0);
+        look(&mut s, "null", (5000, 2000));
+        // 2,000 tokens per second, after 1,000 that were there
+        for i in 0..8 {
+            look(&mut s, &format!("[{},90000,1000,{}]", 1000 + i * 800, i * 400), (5000, 2000));
+            // the first second has no speed of its own, then it gets the one that was measured over it
+            assert!(s.past.iter().skip(1).all(|p| p.reads && if i < 4 { p.read.is_none() } else { near(p, 2000.0) }), "{i}");
+        }
+        // no news between two looks: the speed stays
+        look(&mut s, "[6600,90000,1000,2800]", (5000, 2000));
+        assert!(near(s.past.back().unwrap(), 2000.0));
+        // it gets slower, and what was shown before stays as it was
+        for i in 1..6 { look(&mut s, &format!("[{},90000,1000,{}]", 6600 + i * 400, 2800 + i * 400), (5000, 2000)); }
+        assert!(near(s.past.back().unwrap(), 1000.0) && near(&s.past[5], 2000.0));
+        // its end is no peak of its own
+        look(&mut s, "null", (94000, 60000));
+        assert_eq!(s.past.back().unwrap().read, Some(0.0));
+        // another one right after it begins anew, and a short one gets its speed at the end as ever
+        look(&mut s, "[50000,90000,1000,40000]", (94000, 60000)); look(&mut s, "[60000,90000,1000,41000]", (94000, 60000));
+        assert!(near(s.past.back().unwrap(), 10000.0));
+        look(&mut s, "[2300,3000,2000,100]", (184000, 100000));
+        assert_eq!(s.past.back().unwrap().read, None);
+        look(&mut s, "null", (185000, 100500));
+        assert!(near(&s.past[s.past.len() - 2], 2000.0) && s.past.back().unwrap().read == Some(0.0));
+        // one between two looks is still seen
+        look(&mut s, "null", (185300, 100600));
+        assert!(near(s.past.back().unwrap(), 3000.0));
     }
     #[test] fn reads_what_the_server_says() {
         let mut s = Seen::default();
@@ -391,6 +468,10 @@ mod tests {
         assert!(s.prompt.is_none());
         s.stats(&J::parse(r#"{"active":1,"decoding":0,"slots":1,"agents":[],"prompt":[72500,74000,2000,35000],"tokens_total":360,"read":[2000,500],"last":null,"now":110.4}"#).unwrap());
         assert_eq!(s.prompt, Some([72500.0, 74000.0, 2000.0, 35000.0]));
+        // where the weights are and where the time went, from engines that say it
+        assert!(s.storage.is_none() && s.token_time.is_none());
+        s.stats(&J::parse(r#"{"active":0,"agents":[],"tokens_total":360,"last":null,"storage":[5,3,0],"token_time":[6.4,1.1,3.9,0,1.4],"now":110.5}"#).unwrap());
+        assert_eq!((s.storage, s.token_time), (Some([5.0, 3.0, 0.0]), Some([6.4, 1.1, 3.9, 0.0, 1.4])));
         // two agents: between the portions of that prompt the other one wrote, so its time says nothing about the speed; one agent: it does
         assert_eq!(s.last, Speeds { read: Some((2000.0, 2100.0, 0.5)), write: Some((300.0, 150.5)), long: 0.0 });
         let two = |tokens: u32, ms: u32| J::parse(&format!(r#"{{"active":1,"decoding":1,"slots":2,"queued":0,"agents":[],"tokens_total":400,"read":[{tokens},{ms}],"last":null,"now":110.6}}"#)).unwrap();

@@ -97,6 +97,7 @@ pub struct Model {
     pub ctx: usize,
     pub vram: usize,
 }
+impl Model { pub fn ssd_bytes(&self) -> usize { self.rows.bytes() } }
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
@@ -545,6 +546,8 @@ impl Model {
     pub fn moe_blocks(&self) -> Vec<usize> { (0..BLOCKS).collect() }
     /// The first files there were have kernels made for their formats alone.
     pub fn code(&self) -> &'static [u8] { if self.more { hip::gpu().deepseekm() } else { hip::gpu().deepseek() } }
+    /// Tokens of a group of `p_shared1`, with the kernels for `more` formats or without.
+    pub fn shared_tokens(more: bool) -> usize { if more { 256 } else { 128 } }
     /// What those kernels call the experts of a layer.
     pub fn number(&self, layer: usize) -> i32 { self.blocks[layer].kind.number(self.more) }
     pub fn slot(&self) -> usize { SLOT.max(self.classes.1.large()) }

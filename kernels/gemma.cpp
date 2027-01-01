@@ -50,6 +50,114 @@ KERNEL WG(256) void p_ring(RingArgs a) {
 #define MIX_ACT gelu
 #define MIX_NO_WORDS
 #include "mix.h"
+// Long prompts, matrices of one format: the same sums in the same order as `mix_pmul`, to the last bit, but as Muse's `pmul_body`: 256 rows and
+// eight waves a group, and the next step's numbers are fetched while this one multiplies. `which(wave)`: matrix and first row of
+// a wave's 32 rows.
+constexpr int ROWS = 256; // of a group
+template <int F, class Which, class Out> DEV void one_pmul(const FormatArgs& a, int t0, Which which, Out out) {
+    LDS Tile<128, ROWS, 32> m;
+    const int l = tid(), wave = same(l >> 5), n = l & 15, lead = mm_lead(l, n), K = a.K, cnt = a.T - t0;
+    const int tw = (wave & 1) * 64, rw = (wave >> 1) * 64;
+    int row = 0;
+    const FormatMat mat = which(wave, row);
+    const i64 N = (i64)mat.rows * K, tile = (i64)(row >> 7) * (K >> 5) * 128 + (row & 127), sup = (i64)(row >> 7) * (K >> 8) * 128 + (row & 127);
+    Acc<4, 4> acc;
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) acc.c[j][i] = (f32x8){0, 0, 0, 0, 0, 0, 0, 0};
+    f16x8 v[512 / ROWS]; MixRaw r;
+    auto fetch = [&](int k0) __attribute__((always_inline)) {
+#pragma unroll
+        for (int i = 0; i < 512 / ROWS; ++i) {
+            const int q = l + i * ROWS, t = q >> 2, off = (q & 3) * 8;
+            v[i] = (f16x8){0, 0, 0, 0, 0, 0, 0, 0};
+            if (t < cnt) v[i] = *(const f16x8*)(a.x + (i64)(t0 + t) * K + k0 + off);
+        }
+        mix_load<F, false>(r, mat.w, N, tile + (i64)(k0 >> 5) * 128, sup + (i64)(k0 >> 8) * 128, (u32)(l & 31), 0);
+    };
+    fetch(0);
+#pragma unroll 1
+    for (int k0 = 0; k0 < K; k0 += 32) {
+#pragma unroll
+        for (int i = 0; i < 512 / ROWS; ++i) { const int q = l + i * ROWS; m.x[q & 3][q >> 2] = v[i]; }
+        const MixScale b = mix_scale<F>(r);
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            f16x2 w[4];
+            mix_eight<F, false>(r, b.signs, j >> 1, j & 1, w, FarBook<F>());
+            const f32 s = b.a[j >> 1], o = -b.c[j >> 1];
+            f16x8 e;
+#pragma unroll
+            for (int i = 0; i < 4; ++i) { e[i * 2] = (f16)((f32)w[i].x * s + o); e[i * 2 + 1] = (f16)((f32)w[i].y * s + o); }
+            m.w[j][l] = e;
+        }
+        barrier();
+        if (k0 + 32 < K) fetch(k0 + 32);
+        if (tw < cnt)
+#pragma unroll
+        for (int st = 0; st < 2; ++st) {
+            Operand fb[4];
+#if RDNA4
+            const int half = (l >> 4) & 1;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) fb[j] = m.w[st * 2 + half][rw + j * 16 + n];
+#else
+#pragma unroll
+            for (int j = 0; j < 4; ++j) { fb[j].lo = m.w[st * 2][rw + j * 16 + n]; fb[j].hi = m.w[st * 2 + 1][rw + j * 16 + n]; }
+#endif
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                Operand fa;
+#if RDNA4
+                fa = m.x[st * 2 + half][tw + j * 16 + lead];
+#else
+                const int at = tw + j * 16 + lead;
+                fa.lo = m.x[st * 2][at]; fa.hi = m.x[st * 2 + 1][at];
+#endif
+#pragma unroll
+                for (int i = 0; i < 4; ++i) acc.c[j][i] = mmul_led(fa, fb[i], acc.c[j][i]);
+            }
+        }
+        barrier();
+    }
+    out(acc);
+}
+template <int F> DEV void one_mul(const FormatArgs& a) {
+    const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * ROWS;
+    one_pmul<F>(a, t0, [&](int wave, int& row) { int i = 0; row = r0; while (i < 2 && row >= a.m[i].rows) row -= a.m[i++].rows; row += wave * 32; return a.m[i]; }, [&](const Acc<4, 4>& c) {
+        const int l = tid(), wave = l >> 5, n = l & 31;
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+#pragma unroll
+                for (int q = 0; q < 8; ++q) {
+                    const int t = t0 + mm_token((wave & 1) * 64 + j * 16, n, q), r = r0 + (wave >> 1) * 64 + i * 16 + (n & 15);
+                    if (t < a.T && r < a.limit) a.y[(i64)t * a.stride + r] = c.c[j][i][q] * a.scale;
+                }
+    });
+}
+template <int F> DEV void one_ffn(const FormatArgs& a) {
+    const int t0 = (a.parts > 1 ? gidy() : gid()) * 128, r0 = (a.parts > 1 ? gid() : gidy()) * (ROWS / 2);
+    one_pmul<F>(a, t0, [&](int wave, int& row) { row = r0 + (wave >> 1) * 32; return a.m[wave & 1]; }, [&](const Acc<4, 4>& c) {
+        const int l = tid(), wave = l >> 5, n = l & 31, at = r0 + (wave >> 1) * 32 + (n & 15);
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+#pragma unroll
+            for (int q = 0; q < 2; ++q)
+#pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    const i64 t = t0 + mm_token((wave & 1) * 64 + j * 16, n, i);
+                    if (t < a.T) ((f16*)a.y)[t * a.stride + at + q * 16] = (f16)(MIX_ACT(c.c[j][q][i]) * c.c[j][q + 2][i] * MID);
+                }
+    });
+}
+#define ONE_FORMAT(NAME, F) \
+    KERNEL WG(256) void p_one_##NAME(FormatArgs a) { one_mul<F>(a); } \
+    KERNEL WG(256) void p_ffn_##NAME(FormatArgs a) { one_ffn<F>(a); }
+ONE_FORMAT(k4, F_Q4K)
+ONE_FORMAT(k5, F_Q5K)
 // Tokens from the output matrix, which is the table of words too: rows of the tiles, times the root of their length.
 struct WordArgs { FormatMat m; const u32* ids; f32* h; };
 KERNEL WG(256) void g_words(WordArgs a) {

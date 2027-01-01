@@ -7,13 +7,14 @@ The image that runs is Ubuntu 24.04 with the HIP runtime, Pyroclast, and Python 
 ## Start
 
 1. Put the model in a folder, for example `~/models`. See [MODELS.md](MODELS.md).
-2. Copy the example settings and change them to fit your PC:
+2. Write the settings for your PC, here with a model that lies in `~/models`:
 
    ```sh
-   cp .env.example .env
+   tools/docker_env.sh ~/models NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf
    ```
 
-   Each setting is explained in the file.
+   It fills in the card, the groups that may use it, your user, the chip, and how much RAM the model gets. It says so if the driver or a supported card is missing, if the card or the model may not be used by you, or if the model is a link out of its folder, which the container could not follow. Settings that `.env` already has stay as they are.
+   Then look through `.env`, above all at `DRAFT` and `EYES`. Each setting is explained there. By hand it works too: `cp .env.example .env`, and change it.
 
 3. Build and start:
 
@@ -30,9 +31,11 @@ The server answers at `http://127.0.0.1:8083/v1`.
 
 - **Memory:** set `RAM` and `MEM_LIMIT` to what your PC can spare. If the container reaches its limit it is stopped, and the rest of the PC stays usable. Keep `MEM_LIMIT` well above `RAM`, because parked chats and other buffers come on top of it, as in the example above.
 - **Full image:** if the small image lacks something your card or your use needs, set `TARGET=full` in `.env` and build again. That keeps the whole ROCm image, about 23 GB.
-- **Build time:** without `CHIPS` the GPU code is built for all 13 supported chips, which takes longer.
+- **Build time:** without `CHIPS` the GPU code is built for all 13 supported chips, which takes longer. Docker keeps finished GPU code in its build cache, which makes the next builds faster. `docker builder prune` empties that cache.
 - **Network:** the container uses the host's network, which needs Linux. A `ports:` entry does not go together with that; change `PORT` instead. For a network of its own, see [below](#network).
-- **User:** the container runs as user 1000. Set `PUID` and `PGID` if yours differ, so that it can write the profile file beside the model.
+- **Card:** the container gets the one card that `RENDER_NODE` names, for example `/dev/dri/renderD128`. `/dev/dri` gives it all cards. If the start fails after you have changed a card, take the line out of `.env` and run the script again.
+- **User:** the container runs as user 1000. Set `PUID` and `PGID` if yours differ, so that it can read the model.
+- **Notes:** what Pyroclast notes for its next start lies in the volume `notes`: how much RAM the driver copes with, and with experts on the SSD, which of them your chats use. `docker compose down -v` deletes it.
 - **Other commands:** stop the server first (`docker compose down`), then for example:
 
   ```sh
@@ -42,7 +45,8 @@ The server answers at `http://127.0.0.1:8083/v1`.
   docker compose run --rm pyroclast bench --pp 8000 --tg 256 $M
   ```
 - **Health:** Docker asks `/health` every 30 seconds. While the model loads, for up to 30 minutes, a failure does not count. After that, three failures in a row make the container `unhealthy`. Docker only shows this; it does not restart the container for it.
-- **Tested** in version 0.6.5 on an RX 7900 XTX with Arch Linux as the host, with NemoChonk. The health check, pictures and the network of its own came later and **have not been tried in Docker yet**. Reports are welcome.
+- **Rights:** the container has no Linux capabilities, cannot get new rights, and can write only to `/tmp`, which is in RAM, and to its notes. The model folder is read-only.
+- **Tested** in version 0.6.5 on an RX 7900 XTX with Arch Linux as the host, with NemoChonk. The health check, pictures and the network of its own came later; they work for [a user](https://github.com/AlienTekOrigin/Pyroclast/issues/143) with 0.7.1. Reports are welcome.
 - **Not covered:** the page in the browser, `pyroclast ui`, its saved chats and settings.
 
 ## Pictures
@@ -57,7 +61,7 @@ Then run `docker compose up -d --build`. The picture reader needs up to its own 
 
 ## Network
 
-**Pyroclast has no password and no encryption.** Everyone who can reach its port can use the model. As it comes, only programs on your PC can.
+**Pyroclast has no encryption, and no password unless you set one.** Everyone who can reach its port can use the model. As it comes, only programs on your PC can. With `API_KEY=` and a long key in `.env`, programs have to send [that key](USAGE.md#a-key-for-page-and-api).
 
 To give the container a network of its own, for example so that other containers can reach it, add this to `.env` and run `docker compose up -d` again:
 
@@ -71,4 +75,4 @@ BIND=0.0.0.0
 - **Other containers** in the same Docker network reach it at `http://pyroclast:8083/v1`, whatever `PUBLISH` says. Pyroclast answers requests to a name only if it knows the name: set `HOSTS=pyroclast` (`--hosts`), several names separated by commas. Plain addresses and `localhost` always work. A web page that calls Pyroclast from the browser needs its own name in `HOSTS` too.
 - **`HOSTS` is not a lock.** It only keeps out web pages and names you did not list. It does not decide which devices may connect.
 - `PORT` must be a single number here.
-- This needs a Docker Compose that knows `!reset`; `docker compose config` shows an error if yours does not.
+- **This needs Docker Compose 2.18.0 or newer** (`docker compose version`). Older ones do not know `!reset` and say nothing: 2.17.3 leaves the container in the host's network, where `BIND=0.0.0.0` opens it to every device. Without `compose.bridge.yaml`, 2.17.3 also reads the settings.

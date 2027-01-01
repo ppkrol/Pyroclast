@@ -147,7 +147,7 @@ template <bool ACT, int TW, int NW, int P, int Q, int KS, class Args> DEV void d
     }
     Acc<P, Q> c;
     gemm<ANYP, TW, NW, P, Q, KS>(m, 0, 0, a.K, r0, a.N, a.T - t0, [&](int t) { return a.x + (i64)(t0 + t) * a.K; }, c, 0, at);
-    gemm_out<TW, P, Q>(c, [&](int t, int r, f32 v) {
+    gemm_out(c, [&](int t, int r, f32 v) {
         if (t0 + t < a.T && r0 + r < a.N) a.y[(i64)(t0 + t) * a.N + r0 + r] = (f16)(ACT ? act(v) : v);
     });
 }

@@ -1,19 +1,22 @@
 // What the graphics card and the processor are doing, from AMD's driver library and Windows' counters, or from the files of the amdgpu driver. It only reads.
 use super::pc::Card;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-/// Clock in MHz, power in W, `hot` in degrees; `load`, `cpu` and `own_cpu` in percent. `own`: bytes that the engine has on the card and
-/// in RAM as graphics memory.
+/// Clock in MHz, power in W, `hot` in degrees; `load`, `memory` (how busy the card's memory is), `cpu` and `own_cpu` in percent; `most`: GB/s that memory can do. `own`: bytes that the engine has on the card and
+/// in RAM as graphics memory. `files`: GB/s that it reads from its files and writes to them; Windows counts what comes from its own cache too.
 #[derive(Clone, Default, Debug)]
-pub struct Now { pub load: Option<u32>, pub clock: Option<u32>, pub power: Option<u32>, pub hot: Option<u32>, pub cpu: Option<f64>, pub own_cpu: Option<f64>, pub own: Option<(f64, f64)> }
+pub struct Now { pub load: Option<u32>, pub memory: Option<u32>, pub most: Option<u32>, pub clock: Option<u32>, pub power: Option<u32>, pub hot: Option<u32>, pub cpu: Option<f64>, pub own_cpu: Option<f64>, pub own: Option<(f64, f64)>, pub files: Option<[f64; 2]> }
 
 /// Processor times so far: busy and all, of the whole PC; and of one process.
 #[derive(Clone, Copy, Default)]
 struct Times { busy: u64, all: u64, pid: u32, own: u64 }
 
-pub struct Sensors { card: imp::Gpu, before: Times }
+/// Bytes read and written by a process so far, and when that was looked up.
+type Moved = (u32, [u64; 2], Instant);
+
+pub struct Sensors { card: imp::Gpu, before: Times, moved: Option<Moved> }
 impl Sensors {
-    pub fn new(card: Option<&Card>) -> Sensors { Sensors { card: imp::Gpu::new(card), before: Times::default() } }
+    pub fn new(card: Option<&Card>) -> Sensors { Sensors { card: imp::Gpu::new(card), before: Times::default(), moved: None } }
     /// `pid`: the engine, if there is one.
     pub fn read(&mut self, pid: Option<u32>) -> Now {
         let mut n = self.card.read(pid);
@@ -28,6 +31,12 @@ impl Sensors {
             }
             self.before = t;
         }
+        let now = pid.and_then(|p| Some((p, imp::moved(p)?, Instant::now())));
+        if let (Some((p, a, from)), Some((q, b, to))) = (self.moved, now) {
+            let seconds = (to - from).as_secs_f64();
+            if p == q && seconds > 0.0 { n.files = Some([0, 1].map(|i| b[i].saturating_sub(a[i]) as f64 / seconds / 1e9)); }
+        }
+        self.moved = now;
         n
     }
 }
@@ -46,6 +55,7 @@ mod imp {
         fn GetSystemTimes(idle: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> H;
         fn GetProcessTimes(p: H, created: *mut u64, ended: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessIoCounters(p: H, to: *mut [u64; 6]) -> i32;
         fn CloseHandle(h: H) -> i32;
     }
     #[link(name = "iphlpapi")]
@@ -62,10 +72,10 @@ mod imp {
     struct Item { name: *mut u16, status: u32, value: i64 }
     type Query = unsafe extern "system" fn(H, i32, *mut [i32; 513]) -> i32;
     type Count = unsafe extern "system" fn(H, *mut i32) -> i32;
-    type Memory = unsafe extern "system" fn(H, i32, *mut [u64; 37]) -> i32; // ADLMemoryInfo2: the size in bytes, then 288 bytes more
+    type Memory = unsafe extern "system" fn(H, i32, *mut [u64; 37]) -> i32; // ADLMemoryInfo2: the size in bytes, 256 bytes for its kind, MB/s, and 24 bytes more
 
-    /// AMD's driver library (ADL): its context, how to ask it, and the number it has for the card.
-    pub struct Gpu(Option<(H, Query, i32)>);
+    /// AMD's driver library (ADL): its context, how to ask it, the number it has for the card, and the GB/s of the card's memory.
+    pub struct Gpu(Option<(H, Query, i32, Option<u32>)>);
     /// The first of those with the most memory, as pc::card chooses too. Graphics inside a processor are often listed first.
     pub(super) fn largest(sizes: impl Iterator<Item = Option<u64>>) -> i32 { sizes.enumerate().filter_map(|(i, n)| Some((n?, i))).fold((0, 0), |a, x| if x.0 > a.0 { x } else { a }).1 as i32 }
     /// ADL asks for memory once and never gives it back.
@@ -84,18 +94,20 @@ mod imp {
                 let (count, memory) = (GetProcAddress(m, c"ADL2_Adapter_NumberOfAdapters_Get".as_ptr()), GetProcAddress(m, c"ADL2_Adapter_MemoryInfo2_Get".as_ptr()));
                 let mut n = 0;
                 let known = !count.is_null() && !memory.is_null() && std::mem::transmute::<H, Count>(count)(ctx, &mut n) == 0;
-                let at = largest((0..if known { n } else { 0 }).map(|i| { let mut b = [0u64; 37]; (std::mem::transmute::<H, Memory>(memory)(ctx, i, &mut b) == 0).then_some(b[0]) }));
-                Gpu(Some((ctx, std::mem::transmute::<H, Query>(query), at)))
+                let of = |i: i32| { let mut b = [0u64; 37]; (known && std::mem::transmute::<H, Memory>(memory)(ctx, i, &mut b) == 0).then_some(b) };
+                let at = largest((0..if known { n } else { 0 }).map(|i| of(i).map(|b| b[0])));
+                let most = of(at).map(|b| (b[33] / 1000) as u32).filter(|m| (10..100_000).contains(m));
+                Gpu(Some((ctx, std::mem::transmute::<H, Query>(query), at, most)))
             }
         }
         pub fn read(&self, pid: Option<u32>) -> Now {
             let mut n = Now { own: pid.and_then(memory), ..Now::default() };
-            let Some((ctx, query, at)) = self.0 else { return n };
+            let Some((ctx, query, at, most)) = self.0 else { return n };
             let mut log = [0i32; 513]; // ADLPMLogDataOutput: its size, then for each of 256 sensors whether there is one and what it says
             log[0] = 4 * 513;
             if unsafe { query(ctx, at, &mut log) } != 0 { return n; }
             let get = |i: usize| (log[1 + 2 * i] != 0).then_some(log[2 + 2 * i].max(0) as u32);
-            (n.clock, n.load, n.hot, n.power) = (get(1), get(19), get(27), get(73).or(get(23)));
+            (n.clock, n.load, n.memory, n.most, n.hot, n.power) = (get(1), get(19), get(20), most, get(27), get(73).or(get(23)));
             n
         }
     }
@@ -136,6 +148,17 @@ mod imp {
         }
     }
     pub fn used(pid: u32) -> Option<u64> { times(pid).map(|t| t[2] + t[3]) }
+    /// Bytes a process has read and written. IO_COUNTERS: how often it read, wrote and did other things, then the bytes of each.
+    pub fn moved(pid: u32) -> Option<[u64; 2]> {
+        unsafe {
+            let p = OpenProcess(0x1000, 0, pid); // as in `times`
+            if p.is_null() { return None; }
+            let mut n = [0u64; 6];
+            let ok = GetProcessIoCounters(p, &mut n) != 0;
+            CloseHandle(p);
+            ok.then_some([n[3], n[4]])
+        }
+    }
     /// When a process was started. Windows counts tenths of microseconds since 1601.
     pub fn started(pid: u32) -> Option<SystemTime> { Some(SystemTime::UNIX_EPOCH + Duration::from_micros((times(pid)?[0] / 10).checked_sub(11_644_473_600_000_000)?)) }
     /// The process that listens on a port of this PC.
@@ -179,7 +202,7 @@ mod imp {
                 ),
                 None => (None, None, None),
             };
-            Now { load: small(number(d.join("gpu_busy_percent")), 1), clock, power, hot, own, ..Now::default() }
+            Now { load: small(number(d.join("gpu_busy_percent")), 1), memory: small(number(d.join("mem_busy_percent")), 1), clock, power, hot, own, ..Now::default() }
         }
     }
     /// Replaces a trailing `_label` suffix on the file name without touching parent directory names.
@@ -238,6 +261,12 @@ mod imp {
     }
     /// The numbers of /proc/PID/stat after the name, which may contain anything.
     fn stat(pid: u32) -> Option<Vec<u64>> { Some(text(format!("/proc/{pid}/stat")).rsplit_once(')')?.1.split_whitespace().skip(1).map(|x| x.parse().unwrap_or(0)).collect()) }
+    /// Bytes a process has read from drives and written to them.
+    pub fn moved(pid: u32) -> Option<[u64; 2]> {
+        let s = text(format!("/proc/{pid}/io"));
+        let of = |k: &str| s.lines().find_map(|l| l.strip_prefix(k))?.trim().parse().ok();
+        Some([of("read_bytes:")?, of("write_bytes:")?])
+    }
     pub fn used(pid: u32) -> Option<u64> { let s = stat(pid)?; Some(s.get(10)? + s.get(11)?) }
     pub fn started(pid: u32) -> Option<SystemTime> {
         let boot: u64 = text("/proc/stat").lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
@@ -288,13 +317,17 @@ mod tests {
         let me = std::process::id();
         let age = SystemTime::now().duration_since(started(me).unwrap()).unwrap_or_default();
         assert!(age < Duration::from_secs(3600), "{age:?}");
-        let mut s = Sensors { card: imp::Gpu::new(None), before: Times::default() };
+        let mut s = Sensors { card: imp::Gpu::new(None), before: Times::default(), moved: None };
         assert!(s.read(Some(me)).cpu.is_none()); // nothing to compare with yet
         let t = std::time::Instant::now();
+        let file = std::env::temp_dir().join(format!("pyroclast-sensors-{me}"));
+        std::fs::write(&file, vec![1u8; 4 << 20]).unwrap();
+        std::fs::remove_file(&file).unwrap();
         while t.elapsed() < Duration::from_millis(300) { std::hint::black_box(t); }
         let n = s.read(Some(me));
         assert!(n.cpu.unwrap() > 0.0 && n.own_cpu.unwrap() > 0.0 && n.own_cpu.unwrap() <= 100.0, "{n:?}");
         #[cfg(windows)] {
+            assert!(n.files.unwrap()[1] > 0.0, "{n:?}");
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             assert_eq!(listener(l.local_addr().unwrap().port()), Some(me));
         }

@@ -16,10 +16,13 @@
 <a class="skip" href="#main">Skip to content</a>
 <div id="shell">
   <aside id="rail" aria-label="Workspace navigation">
+    <div id="rail-top">
     <a class="rail-brand" href="#status">
       <img src="/icon.svg" alt="" width="24" height="24">
       <span class="rail-title">Pyroclast</span>
     </a>
+    <button type="button" id="fold" class="bare" aria-expanded="true" aria-controls="rail" aria-label="Collapse the menu" title="Collapse the menu"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
+    </div>
     <nav aria-label="Pages">
       <a href="#status"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Status</span></a>
       <a href="#chat"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Chat</span></a>
@@ -33,6 +36,7 @@
         <div class="strip-head"><span id="strip-name">Nothing is running</span></div>
         <div class="strip-meta"><span id="strip-live"></span><span id="strip-hw"></span></div>
       </div>
+      <button type="button" id="logout" class="ghost small" hidden>Log out</button>
       <footer class="dim"><span id="version"></span></footer>
     </div>
   </aside>
@@ -50,9 +54,9 @@
         <div class="status-grid">
           <div class="status-hero">
             <div class="panel" id="model-panel"><h2>Model</h2>
+              <div id="model-head" hidden><span id="model-icon"></span><div><p id="model-name" class="name"></p><p id="model-file" class="dim"></p></div></div>
+              <ul id="model-about" hidden></ul>
               <p class="state"><strong id="state-word"></strong><span id="state-time" class="dim"></span></p>
-              <p id="model-name" class="name"></p>
-              <p id="model-about"></p>
               <p id="model-note" class="dim"></p>
               <div id="loading" class="bar busy" hidden><i></i></div>
               <div id="crash-box" class="crash-box" role="alert" hidden>
@@ -91,10 +95,16 @@
             <div class="panel" id="use-panel" hidden><h2>The model</h2><dl class="meters" id="use"></dl></div>
           </div>
 
-          <div class="panel" id="verdict" hidden><h2></h2><p><strong></strong></p><p></p></div>
+          <div class="panel" id="alarm" role="alert" hidden><p><strong></strong></p><p></p></div>
+          <div class="panel" id="limit-panel" hidden><h2>What limits the speed</h2><p id="limit-note" class="note"></p>
+            <div id="limit"><p><span></span> <strong></strong></p><p></p></div>
+            <div id="components"></div>
+            <details id="numbers" class="fold"><summary>All numbers</summary><div class="scroll"><table id="work"><thead><tr><td></td><th scope="col">Writing, average</th><th scope="col">Reading, average</th><th scope="col">Possible</th></tr></thead><tbody></tbody></table></div></details>
+          </div>
 
           <div class="status-last">
-            <div class="panel" id="vram-panel" hidden><h2>Graphics memory</h2><p id="vram-note" class="note"></p><div id="vram"></div><ul id="vram-parts"></ul></div>
+            <div class="panel" id="vram-panel" hidden><h2>Graphics memory</h2><p id="vram-note" class="note"></p><div id="vram" class="division"></div><ul id="vram-parts" class="division-parts"></ul></div>
+            <div class="panel" id="storage-panel" hidden><h2>Where the model is</h2><p id="storage-note" class="note"></p><div id="storage" class="division"></div><ul id="storage-parts" class="division-parts"></ul></div>
             <div class="panel" id="facts-panel" hidden><h2>Good to know</h2><ul id="facts"></ul></div>
           </div>
         </div>
@@ -262,7 +272,7 @@
           <p id="link-trouble" class="bad" role="alert" hidden></p>
           <div id="link-models"></div>
           <p id="link-note" class="dim" hidden></p>
-          <details id="link-more" hidden><summary>Manual config</summary><p class="row"><button type="button" class="small" id="link-copy">Copy</button><span id="link-file" class="dim"></span></p><pre id="link-json"></pre></details>
+          <details id="link-more" class="fold" hidden><summary>Manual config</summary><p class="row"><button type="button" class="small" id="link-copy">Copy</button><span id="link-file" class="dim"></span></p><pre id="link-json"></pre></details>
         </div>
         <div class="panel" id="connect"><h2>For other programs</h2>
           <div id="lan-panel">
@@ -270,11 +280,12 @@
             <div class="lan-body">
               <p class="lan-label">API address</p>
               <ul id="lan-address-list"></ul>
+              <div class="row lan-way"><label>Address <select id="lan-bind"></select></label><label>Port <input id="lan-port" type="number" min="1" max="65535" step="1"></label><button type="button" id="lan-apply" class="small" hidden>Apply</button></div>
               <div class="row lan-actions"><button type="button" id="lan-toggle" class="main small">Enable LAN access</button><span id="lan-note" class="dim" role="status"></span></div>
-              <p class="dim lan-warn">With LAN access, every device in your network can use the model without a password or encryption. Your firewall may ask once whether to allow it.</p>
+              <p class="dim lan-warn" id="lan-about">With LAN access, every device in your network can use the model without a password or encryption. Your firewall may ask once whether to allow it.</p>
             </div>
           </div>
-          <p class="connect-foot dim">OpenAI-compatible API. No API key needed.</p>
+          <p class="connect-foot dim" id="api-about">OpenAI-compatible API. No API key needed.</p>
         </div>
         <div class="panel checks-panel">
           <div class="panel-head-row"><h2>System check</h2><div class="row"><span class="dim" id="check-text" role="status">Read-only diagnostics.</span><button type="button" class="small" id="recheck">Check again</button></div></div>

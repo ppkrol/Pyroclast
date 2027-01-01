@@ -42,6 +42,13 @@ pub struct Found {
 impl Found {
     /// What stands for this model in settings.json.
     pub fn key(&self) -> &str { self.known.unwrap_or(&self.name) }
+    /// Judges it again with the word table from this file (--ple).
+    pub fn with_table(&mut self, table: &str) {
+        let Ok(mut g) = Gguf::open(&self.file) else { return };
+        if crate::other_table(&mut g, table).is_err() { return; }
+        self.verdict = judge(g);
+        self.pictures = self.verdict.ok && args(&self.model()).and_then(|a| crate::eyes_file(&a)).is_some();
+    }
     /// What follows --model.
     pub fn model(&self) -> String { self.known.map_or_else(|| self.file.to_string_lossy().into_owned(), |k| k.into()) }
     pub fn json(&self, chosen: &super::settings::Chosen, wrote: Option<f64>, (card, ram): (f64, f64)) -> String {
@@ -94,6 +101,22 @@ pub fn quant(name: &str) -> (String, String, Option<u32>) {
 /// A name for a path that says nothing about it and stays the same.
 pub fn id(p: &Path) -> String { format!("{:016x}", p.to_string_lossy().bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, x| (h ^ x as u64).wrapping_mul(0x100_0000_01B3))) }
 
+/// Where the models with a short name are.
+fn known() -> Vec<(PathBuf, (&'static str, &'static str))> { KNOWN.iter().filter_map(|k| Some((crate::model_dir(&args(k.0)?).ok()?, *k))).collect() }
+
+/// The model after --model as a scan of its folder finds it: its first file, and what stands for it in settings.json. `name`: as the server reports it.
+pub fn named(model: &Path, name: &str) -> (PathBuf, String) {
+    let model = std::path::absolute(model).unwrap_or(model.into());
+    let first = |dir: &Path| -> Option<PathBuf> {
+        let mut all = vec![];
+        files(dir, 0, &mut all);
+        all.into_iter().map(|f| f.0).filter(|f| part(&f.file_name().unwrap_or_default().to_string_lossy()).0 == name).min()
+    };
+    let file = if model.is_dir() { first(&model).unwrap_or(model) } else { model };
+    let key = known().into_iter().find(|k| k.0 == file || Some(k.0.as_path()) == file.parent()).map_or(name, |k| k.1.0).to_string();
+    (file, key)
+}
+
 /// Every model in these folders, sorted as the page shows them.
 pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
     gguf::look_also(folders.to_vec());
@@ -110,14 +133,14 @@ pub fn scan(folders: &[PathBuf]) -> Vec<Found> {
         let (name, i, of) = part(&n);
         groups.entry((p.parent().unwrap_or(Path::new("")).into(), name.into(), of)).or_default().push((i, p.clone(), bytes));
     }
-    let known: Vec<(PathBuf, usize)> = KNOWN.iter().enumerate().filter_map(|(i, k)| Some((crate::model_dir(&args(k.0)?).ok()?, i))).collect();
+    let known = known();
     // parts of one model in several folders: the folder with the first one stands for the model
     let first: Vec<(String, usize)> = groups.iter().filter(|g| g.1.iter().any(|p| p.0 == 1)).map(|g| (g.0 .1.clone(), g.0 .2)).collect();
     groups.retain(|k, parts| parts.iter().any(|p| p.0 == 1) || !first.contains(&(k.1.clone(), k.2)));
     let mut found: Vec<Found> = groups.into_iter().map(|((dir, name, of), mut parts)| {
         parts.sort();
         let file = parts[0].1.clone();
-        let short = known.iter().find(|k| k.0 == file || k.0 == dir).map(|k| KNOWN[k.1]); // NemoChonk's is a folder
+        let short = known.iter().find(|k| k.0 == file || k.0 == dir).map(|k| k.1); // NemoChonk's is a folder
         let (base, quant, bits) = quant(&name);
         let far: Vec<usize> = gguf::elsewhere(&parts.iter().map(|p| p.1.clone()).collect::<Vec<_>>()).iter().map(|p| part(&p.file_name().unwrap_or_default().to_string_lossy()).1).collect();
         let missing: Vec<usize> = (1..=of).filter(|i| !parts.iter().any(|p| p.0 == *i) && !far.contains(i)).collect();
@@ -147,8 +170,8 @@ fn with_parts(mut v: Verdict, missing: &[usize], of: usize) -> Verdict {
 }
 
 fn format_name(ty: u32) -> String {
-    const NAMES: [(u32, &str); 25] = [(gguf::F32, "F32"), (gguf::F16, "F16"), (gguf::Q4_0, "Q4_0"), (gguf::Q4_1, "Q4_1"), (6, "Q5_0"), (gguf::Q5_1, "Q5_1"), (gguf::Q8_0, "Q8_0"), (gguf::Q2_K, "Q2_K"), (gguf::Q3_K, "Q3_K"), (gguf::Q4_K, "Q4_K"), (gguf::Q5_K, "Q5_K"), (gguf::Q6_K, "Q6_K"),
-        (gguf::IQ2_XXS, "IQ2_XXS"), (gguf::IQ2_XS, "IQ2_XS"), (gguf::IQ3_XXS, "IQ3_XXS"), (gguf::IQ1_S, "IQ1_S"), (gguf::IQ4_NL, "IQ4_NL"), (gguf::IQ3_S, "IQ3_S"), (gguf::IQ2_S, "IQ2_S"), (gguf::IQ4_XS, "IQ4_XS"), (gguf::IQ1_M, "IQ1_M"), (gguf::BF16, "BF16"), (gguf::MXFP4, "MXFP4"), (gguf::NVFP4, "NVFP4"), (gguf::F8, "FP8")];
+    const NAMES: [(u32, &str); 26] = [(gguf::F32, "F32"), (gguf::F16, "F16"), (gguf::Q4_0, "Q4_0"), (gguf::Q4_1, "Q4_1"), (6, "Q5_0"), (gguf::Q5_1, "Q5_1"), (gguf::Q8_0, "Q8_0"), (gguf::Q2_K, "Q2_K"), (gguf::Q3_K, "Q3_K"), (gguf::Q4_K, "Q4_K"), (gguf::Q5_K, "Q5_K"), (gguf::Q6_K, "Q6_K"),
+        (gguf::IQ2_XXS, "IQ2_XXS"), (gguf::IQ2_XS, "IQ2_XS"), (gguf::IQ3_XXS, "IQ3_XXS"), (gguf::IQ1_S, "IQ1_S"), (gguf::IQ4_NL, "IQ4_NL"), (gguf::IQ3_S, "IQ3_S"), (gguf::IQ2_S, "IQ2_S"), (gguf::IQ4_XS, "IQ4_XS"), (gguf::IQ1_M, "IQ1_M"), (gguf::BF16, "BF16"), (gguf::MXFP4, "MXFP4"), (gguf::NVFP4, "NVFP4"), (gguf::Q1_0, "Q1_0"), (gguf::F8, "FP8")];
     NAMES.iter().find(|n| n.0 == ty).map_or(format!("type {ty}"), |n| n.1.into())
 }
 

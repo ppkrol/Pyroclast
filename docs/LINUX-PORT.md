@@ -10,7 +10,7 @@ The original Linux test machine (2026-12-21):
 - AMD Ryzen 9 5950X (Zen 3: AVX2, no AVX-512)
 - Radeon RX 7900 XTX 24 GB (`gfx1100`)
 - 128 GB RAM, Linux 7.3 (Aurora/Fedora)
-- ROCm 10.2; the first version of the port also with the ROCm 7.10 SDK (`llvm/bin/clang++`, `lib/libamdhip64.so`, device bitcode)
+- ROCm 10.2; the first version of the port also with the ROCm 7.10 SDK (`llvm/bin/clang++`, `lib/libamdhip64.so`, device bitcode). [Versions that others used](HARDWARE.md#ram-and-system)
 
 Windows remains the primary target.
 
@@ -42,8 +42,8 @@ the ID prefixes in retrieval case R4.
 
 | file | Windows | Linux |
 | --- | --- | --- |
-| `build.rs` | `lib\llvm\bin\clang++.exe` under `..\rocm-10.2` | `llvm/bin/clang++` or `lib/llvm/bin/clang++` under `PYROCLAST_ROCM`, `../rocm`, or `/opt/rocm`; bitcode found in the SDK layout |
-| `src/hip.rs` | `LoadLibraryExW("amdhip64_7.dll")` | `dlopen("libamdhip64.so")` from `PYROCLAST_ROCM`, `../rocm`, or `/opt/rocm`; `PYROCLAST_HIP` points at the library file |
+| `build.rs` | `lib\llvm\bin\clang++.exe` under `..\rocm-10.2` | `llvm/bin/clang++` or `lib/llvm/bin/clang++` under `PYROCLAST_ROCM`, `../rocm`, what `ROCM_PATH` or `HIP_PATH` name, or `/opt/rocm`, or the compiler in `HIPCXX`; bitcode found in the SDK layout |
+| `src/hip.rs` | `LoadLibraryExW("amdhip64_7.dll")` | `dlopen` of `libamdhip64.so.7` from `PYROCLAST_ROCM`, `../rocm`, `/opt/rocm` or the system's own libraries; `PYROCLAST_HIP` points at the library file |
 | `src/cpu.rs` | cores from `GetLogicalProcessorInformationEx`, `SetThreadAffinityMask` / `SetThreadPriority` | cores from sysfs, `sched_setaffinity` and `setpriority` |
 | `src/gguf.rs` | `seek_read`, `FILE_FLAG_NO_BUFFERING` | `FileExt::read_at`, `O_DIRECT` (falls back to buffered open where the filesystem refuses it) |
 | `src/mem.rs` | `VirtualAlloc` / `VirtualFree` | `mmap(MAP_PRIVATE\|MAP_ANONYMOUS)` / `munmap` |
@@ -70,10 +70,10 @@ cargo build --release                      # or: PYROCLAST_CHIPS=gfx1100 cargo b
 ./run.sh serve                             # or without the page; also: ./run.sh chat "..."
 ```
 
-[The page in the browser](USAGE.md#page-in-the-browser) is new in 0.6.1 and **has not been tried on Linux yet**, only compiled. If something looks wrong, please open an issue; `serve` does not need it.
+[The page in the browser](USAGE.md#page-in-the-browser) [works on Linux too](https://github.com/AlienTekOrigin/Pyroclast/issues/29), with its sensors. The author has only Windows, so if something looks wrong, please open an issue; `serve` does not need the page.
 `./pyroclast.sh start qwen4-4bit` starts a model in the background and opens the page.
 
-`PYROCLAST_ROCM` may be omitted when a `rocm` folder sits beside the repository, the SDK is in `/opt/rocm`, or `HIP_PATH` or `ROCM_PATH` names its folder. Models are
+`PYROCLAST_ROCM` may be omitted when a `rocm` folder sits beside the repository, the SDK is in `/opt/rocm`, or `HIP_PATH` or `ROCM_PATH` names its folder. [More variables for the build](DEVELOPMENT.md). Models are
 found in `../models/` as on Windows (see the README), and the same command-line options apply.
 
 ## Installing from AUR (for Arch Linux)
@@ -180,5 +180,5 @@ Measured with 0.5.10. Pyroclast does not do this itself, because it needs admini
 
 - On this host the GPU is power-capped at its stock 303 W; prefill and decode rates vary with card clock state.
 - `PYROCLAST_HIP` overrides only the runtime library path (for example a different ROCm install than the one used to
-  build); the build always uses `PYROCLAST_ROCM`.
+  build).
 - `pyroclast.ps1` and the Windows helper scripts are not used on Linux.
