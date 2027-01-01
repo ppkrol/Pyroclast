@@ -471,12 +471,13 @@ fn draft_of(k: Kind, g: &Gguf) -> bool {
     }
 }
 
-/// The models among the files of a project: the parts of each together, without its helpers. The key is the path without the number of the part.
+/// The models among the files of a project: the parts of each together, without its helpers and without those that OpenBMB laid out for
+/// llama.cpp-omni alone (LCO-*). The key is the path without the number of the part.
 fn groups(list: &[Remote]) -> Vec<(String, Vec<Remote>)> {
     let mut all: std::collections::BTreeMap<String, Vec<Remote>> = Default::default();
     for r in list {
         let (dir, n) = r.path.rsplit_once('/').unwrap_or(("", &r.path));
-        if !n.to_lowercase().ends_with(".gguf") || crate::minicpm::is_helper(&r.path) || gguf::is_companion(n) || gguf::is_table_name(n) || n.to_lowercase().contains("imatrix") { continue; }
+        if !n.to_lowercase().ends_with(".gguf") || crate::minicpm::is_helper(&r.path) || n.starts_with("LCO-") || gguf::is_companion(n) || gguf::is_table_name(n) || n.to_lowercase().contains("imatrix") { continue; }
         let name = models::part(n).0;
         all.entry(if dir.is_empty() { name.into() } else { format!("{dir}/{name}") }).or_default().push(r.clone());
     }
@@ -558,6 +559,7 @@ mod tests {
     }
     #[test] fn ears_and_voice_are_no_models() {
         let l: Vec<Remote> = ["MiniCPM-o-5_5-Q4_K_M.gguf", "audio/MiniCPM-o-5_5-audio-F16.gguf", "token2wav-gguf/encoder.gguf", "tts/MiniCPM-o-5_5-tts-F16.gguf", "vision/MiniCPM-o-5_5-vision-F16.gguf"].iter().map(|p| Remote { path: p.to_string(), bytes: 1, sha: String::new() }).collect();
+        assert!(groups(&[Remote { path: "LCO-MiniCPM-o-5_5-Q4_K_M.gguf".into(), bytes: 1, sha: String::new() }]).is_empty());
         assert_eq!(groups(&l).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["MiniCPM-o-5_5-Q4_K_M"]);
         // every one of them belongs to what is downloaded, in a folder of its own
         for o in OFFERS.iter().filter(|o| o.kind == Kind::MiniCpm) { for r in &l { assert!(o.id == "minicpm-8bit" && r.path.contains("Q4_K") || o.take.iter().any(|k| fits(k.what, &r.path)), "{} {}", o.id, r.path); } }

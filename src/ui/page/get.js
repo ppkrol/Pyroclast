@@ -89,11 +89,13 @@ async function plan(at, ask) {
 }
 const boxAt = at => openPlan && openPlan.at === at ? planBox(openPlan.plan) : null;
 const here = o => models.find(m => m.ok && (m.known === o.id || m.name === o.file));
+/// MiniCPM-o is there, but not all it sees, hears and speaks with.
+const partly = m => !!m && m.who === "c" && !(m.live && m.pictures);
 const coming = o => jobs.find(j => j.now !== "done" && j.title === `${o.title}, ${o.quant}`);
 
 /// The model that a first start suggests.
 function offer(o, at) {
-  const have = here(o), load = coming(o);
+  const have = !partly(here(o)) && here(o), load = coming(o);
   const facts = factLine([o.quant, `${o.bits}-bit`, size(o.bytes)]);
   const right = el("div", "do", have ? el("span", "dim", "On this PC") : load ? el("span", "dim", "Downloading") : button("Get it", "main", () => plan(at, { offer: o.id })));
   return el("div", o.fit === "no" && !have ? "item no" : "item", el("div", "", el("h4", "", o.title), el("p", "facts", facts), el("p", "dim", o.about), have ? null : fitLine(o.fit, o.say)), right, boxAt(at));
@@ -115,9 +117,9 @@ function familyIcon(family, name) {
 }
 /// One version of a model: what it is, its size, and the button. Only what does not simply fit gets a remark.
 function version(o, family, best) {
-  const have = here(o), at = "offer " + o.id, extra = o.title.replace(family, "").trim();
+  const mine = here(o), have = !partly(mine) && mine, at = "offer " + o.id, extra = o.title.replace(family, "").trim();
   const name = el("p", "version-name", el("strong", "", [`${o.bits}-bit`, extra].filter(x => x).join(", ")), el("span", "dim", o.quant), best ? el("span", "best", "Good first choice") : null);
-  const right = have ? el("span", "have", "✓ On this PC") : coming(o) ? el("span", "dim", "Downloading") : scanning ? el("span", "dim", "Checking …") : button("Download", best ? "main" : "", () => plan(at, { offer: o.id }));
+  const right = have ? el("span", "have", "✓ On this PC") : coming(o) ? el("span", "dim", "Downloading") : scanning ? el("span", "dim", "Checking …") : button(mine ? "Get what is missing" : "Download", best ? "main" : "", () => plan(at, { offer: o.id }));
   return el("div", "version" + (o.fit === "no" && !have ? " no" : ""), el("div", "", name, el("p", "dim", o.about), have || o.fit === "good" ? null : fitLine(o.fit, o.say)), el("span", "right", size(o.bytes)), el("div", "do", right), boxAt(at));
 }
 let shopDrawn = "";
@@ -126,7 +128,7 @@ function drawShop() {
   if (!shop) return;
   show($("no-curl"), !shop.curl);
   $("this-pc").replaceChildren(...[shop.card > 0 && `${Math.round(shop.card)} GiB graphics memory`, state && state.ram && `${Math.round(gib(state.ram[1]))} GiB RAM`, shop.room != null && `${size(shop.room)} free on the drive`].filter(x => x).map(x => el("span", "hw-pill", x)));
-  const key = JSON.stringify([scanning, shop.offers, shop.offers.map(o => [!!here(o), !!coming(o)]), openPlan]);
+  const key = JSON.stringify([scanning, shop.offers, shop.offers.map(o => [!!here(o), partly(here(o)), !!coming(o)]), openPlan]);
   if (key === shopDrawn) return;
   shopDrawn = key;
   const first = !scanning && !models.some(m => m.ok), best = first ? advice() : null;

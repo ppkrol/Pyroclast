@@ -26,7 +26,12 @@ pub fn run(ui: &Ui, todo: Receiver<Do>) {
     let mut child: Option<Child> = None;
     loop {
         match todo.recv_timeout(Duration::from_millis(250)) {
-            Ok(Do::Start(s, tell)) => { stop(&mut child); let r = end_theirs(ui).and_then(|_| start(ui, *s, String::new(), &mut child)); if r.is_err() { ui.own.lock().unwrap().phase = Phase::None; } let _ = tell.send(r); }
+            Ok(Do::Start(s, tell)) => {
+                // what was seen of our own one goes with it, or `end_theirs` would try to end it once more, and fail
+                if child.is_some() { stop(&mut child); watch::gone(&mut ui.seen.lock().unwrap()); }
+                let r = end_theirs(ui).and_then(|_| start(ui, *s, String::new(), &mut child)); if r.is_err() { ui.own.lock().unwrap().phase = Phase::None; }
+                let _ = tell.send(r);
+            }
             Ok(Do::Stop(tell)) => {
                 // after a crash this puts the message away
                 let mut own = ui.own.lock().unwrap();

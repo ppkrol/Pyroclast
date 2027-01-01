@@ -316,7 +316,7 @@ function obstacle() {
   if (on && state.hears && state.speaks) return null;
   if (foreign()) return ["This model was started in another way, without its voice. Start it there with --voice on."];
   if (!m) return ["Start MiniCPM-o first."];
-  if (!m.live) return ["The files it hears and speaks with are missing. Get models downloads them: choose the same version again, and only what is missing comes."];
+  if (!m.live) return ["The files it hears and speaks with are missing. The page Get models downloads them, under Tested models."];
   const has = m.chosen.voice === "on";
   return [has ? on ? "It is running without its voice. It has to start again." : "" : "To speak, it needs its voice, which takes 1.5 GiB of graphics memory. It will be loaded with the model from now on; the settings page switches it off.", on ? "Start again with its voice" : "Start the model", async () => {
     if (has) return post("/api/start", { id: m.id });
